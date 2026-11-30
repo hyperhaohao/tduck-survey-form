@@ -23,13 +23,14 @@ public class DemandWorkflow {
   private final DemandFormFields formFields;
   private final DemandNotices notices;
   private final DemandApproval approval;
+  private final DemandColumnConfig columnConfig;
   private static final String FROM =
       " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key";
   private static final String ROW_SELECT =
-      "SELECT d.id,d.form_key,d.request_no,d.title,d.submitter_name,d.submitted_by,d.handler_id,d.decision,d.progress,d.reason,d.completion,d.create_time,d.update_time,d.public_version,d.publication_skipped,d.followup_at AS followup_at,d.approval_status,d.approval_mode,d.approval_step,d.revision,c.collect_only,f.name AS form_name,h.name AS handler_name,pub.published AS publication_published,pub.archived_at AS publication_archived_at,pub.deleted_at AS publication_deleted_at,pub.version AS publication_version,(SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') AS reply_time,CASE WHEN c.collect_only=TRUE THEN CASE WHEN r.seen_version IS NULL OR r.seen_version<d.public_version THEN TRUE ELSE FALSE END ELSE d.public_version>COALESCE(r.seen_version,1) END AS unread"
+      "SELECT d.id,d.form_key,d.request_no,d.title,d.submitter_name,d.submitted_by,d.department,d.anonymous,d.handler_id,d.decision,d.progress,d.reason,d.completion,d.create_time,d.update_time,d.public_version,d.publication_skipped,d.followup_at AS followup_at,d.approval_status,d.approval_mode,d.approval_step,d.revision,c.collect_only,f.name AS form_name,h.name AS handler_name,pub.published AS publication_published,pub.archived_at AS publication_archived_at,pub.deleted_at AS publication_deleted_at,pub.version AS publication_version,(SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') AS reply_time,CASE WHEN c.collect_only=TRUE THEN CASE WHEN r.seen_version IS NULL OR r.seen_version<d.public_version THEN TRUE ELSE FALSE END ELSE d.public_version>COALESCE(r.seen_version,1) END AS unread"
           + FROM
           + " LEFT JOIN rm_demand_form c ON c.form_key=d.form_key LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_publication pub ON pub.demand_id=d.id LEFT JOIN rm_demand_read r ON r.object_type='DEMAND' AND r.object_id=d.id AND r.user_id=?";
-  /** 分页查询，按权限过滤后再统计数量。 */
+  /** 兼容旧调用：未指定状态时按全部处理。 */
   public Map<String, Object> list(
       Long userId,
       String scope,
@@ -42,10 +43,48 @@ public class DemandWorkflow {
       String submitEnd,
       int page,
       int size) {
+    return list(
+        userId,
+        scope,
+        "all",
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        page,
+        size);
+  }
+  /** 分页查询，按权限过滤后再统计数量。 */
+  public Map<String, Object> list(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      int page,
+      int size) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
     Query query =
-        query(userId, scope, keyword, decision, progress, formKey, handlerId, submitStart, submitEnd);
+        query(
+            userId,
+            scope,
+            status,
+            keyword,
+            decision,
+            progress,
+            formKey,
+            handlerId,
+            submitStart,
+            submitEnd);
     long total = store.count("SELECT COUNT(*)" + FROM + query.where, query.args.toArray());
     int limit = Math.min(100, Math.max(1, size));
     int current = Math.max(1, page);
@@ -59,12 +98,13 @@ public class DemandWorkflow {
             ROW_SELECT + query.where + " ORDER BY d.create_time DESC,d.id LIMIT ? OFFSET ?",
             rowArgs.toArray());
     decorate(rows, userId, scope);
+    applyColumnValues(rows);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("rows", rows);
     result.put("total", total);
     return result;
   }
-  /** 导出复用同一权限与筛选条件，最多读取上限加一行用于判断截断。 */
+  /** 兼容旧调用：未指定状态时按全部处理。 */
   public Map<String, Object> exportRows(
       Long userId,
       String scope,
@@ -76,10 +116,46 @@ public class DemandWorkflow {
       String submitStart,
       String submitEnd,
       int maxRows) {
+    return exportRows(
+        userId,
+        scope,
+        "all",
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        maxRows);
+  }
+  /** 导出复用同一权限与筛选条件，最多读取上限加一行用于判断截断。 */
+  public Map<String, Object> exportRows(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      int maxRows) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
     Query query =
-        query(userId, scope, keyword, decision, progress, formKey, handlerId, submitStart, submitEnd);
+        query(
+            userId,
+            scope,
+            status,
+            keyword,
+            decision,
+            progress,
+            formKey,
+            handlerId,
+            submitStart,
+            submitEnd);
     List<Object> rowArgs = new ArrayList<>();
     rowArgs.add(userId);
     rowArgs.addAll(query.args);
@@ -95,6 +171,54 @@ public class DemandWorkflow {
     result.put("rows", rows);
     result.put("truncated", truncated);
     return result;
+  }
+
+  /** 按收集单列配置补充当前页行的表单字段显示值，避免逐行查询。 */
+  private void applyColumnValues(List<Map<String, Object>> rows) {
+    if (rows == null || rows.isEmpty()) return;
+    Set<String> formKeys = new LinkedHashSet<>();
+    for (Map<String, Object> row : rows) formKeys.add(String.valueOf(row.get("formKey")));
+    Map<String, List<String>> visibleKeys = new LinkedHashMap<>();
+    Map<String, List<FormFieldVO>> fieldCache = new LinkedHashMap<>();
+    for (String key : formKeys) {
+      Map<String, Object> config =
+          store.one("SELECT column_config FROM rm_demand_form WHERE form_key=?", key);
+      List<FormFieldVO> fieldList = new ArrayList<>(fields.listFormFields(key));
+      fieldList.removeIf(formFields::isDepartmentField);
+      List<Map<String, Object>> columns =
+          columnConfig.resolve(key, config == null ? null : config.get("columnConfig"), fieldList);
+      List<String> keys = columnConfig.visibleFormKeys(columns);
+      visibleKeys.put(key, keys);
+      fieldCache.put(key, fieldList);
+    }
+    Set<String> allKeys = new LinkedHashSet<>();
+    for (List<String> keys : visibleKeys.values()) allKeys.addAll(keys);
+    Map<String, Map<String, Object>> answers = new LinkedHashMap<>();
+    if (!allKeys.isEmpty()) {
+      List<String> ids = new ArrayList<>();
+      for (Map<String, Object> row : rows) ids.add(String.valueOf(row.get("id")));
+      answers = exportAnswers(ids);
+    }
+    for (Map<String, Object> row : rows) {
+      String key = String.valueOf(row.get("formKey"));
+      Map<String, Object> answer = answers.get(String.valueOf(row.get("id")));
+      Map<String, Object> original =
+          answer == null ? new LinkedHashMap<>() : answer.get("originalData") == null
+              ? new LinkedHashMap<>()
+              : (Map<String, Object>) answer.get("originalData");
+      Map<String, String> values = new LinkedHashMap<>();
+      for (String fieldKey : visibleKeys.getOrDefault(key, new ArrayList<>())) {
+        FormFieldVO field = field(fieldCache.getOrDefault(key, new ArrayList<>()), fieldKey);
+        if (field != null) values.put(fieldKey, formFields.displayValue(field, original));
+      }
+      row.put("fieldValues", values);
+    }
+  }
+
+  private FormFieldVO field(List<FormFieldVO> fields, String key) {
+    if (fields == null) return null;
+    for (FormFieldVO field : fields) if (key.equals(String.valueOf(field.getValue()))) return field;
+    return null;
   }
   /** 导出时批量读取原表单答案与部门快照，避免列表接口返回原始答案。 */
   public Map<String, Map<String, Object>> exportAnswers(List<String> demandIds) {
@@ -140,6 +264,7 @@ public class DemandWorkflow {
   private Query query(
       Long userId,
       String scope,
+      String status,
       String keyword,
       String decision,
       String progress,
@@ -150,7 +275,14 @@ public class DemandWorkflow {
     List<Object> args = new ArrayList<>();
     StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE ");
     if ("managed".equals(scope)) access.requireDocumentManager(userId);
-    DemandScope.apply(scope, userId, access.globalAdmin(userId), access.effectiveGrants(userId), where, args);
+    boolean global = access.globalAdmin(userId);
+    DemandGrants grants = access.effectiveGrants(userId);
+    DemandScope.apply(scope, userId, global, grants, where, args);
+    if ("closed".equals(status)) {
+      where.append(" AND (d.progress='COMPLETED' OR d.decision='REJECTED')");
+    } else if ("open".equals(status)) {
+      where.append(" AND d.progress<>'COMPLETED' AND d.decision<>'REJECTED'");
+    }
     if (keyword != null && !keyword.isEmpty()) {
       where.append(" AND (d.title LIKE ? OR d.request_no LIKE ? OR f.name LIKE ?)");
       for (int i = 0; i < 3; i++) args.add("%" + keyword + "%");
@@ -217,6 +349,12 @@ public class DemandWorkflow {
               && deleted == null);
       row.put("publicationArchived", !collectOnly && archived != null && deleted == null);
       row.put("publicationDeleted", !collectOnly && deleted != null);
+      boolean anonymous = flag(row.get("anonymous"));
+      List<String> department =
+          formFields.resolve(row.get("department"), null, anonymous);
+      row.put(
+          "departmentText",
+          department == null || department.isEmpty() ? "" : String.join("、", department));
     }
   }
   /** 按收集单汇总当前范围的需求数量，供页面先选收集单再下钻。 */

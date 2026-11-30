@@ -75,7 +75,7 @@ class DemandWorkflowTest {
     for (long id : new long[] {1, 10, 20, 30, 40, 50, 60})
       jdbc.update("INSERT INTO ac_user(id,name) VALUES(?,?)", id, "人员" + id);
     jdbc.update(
-        "INSERT INTO fm_user_form(form_key,name,description,status,user_id) VALUES('A','需求征集','测试',2,1)");
+        "INSERT INTO fm_user_form(form_key,name,description,status,is_deleted,is_folder,user_id) VALUES('A','需求征集','测试',2,FALSE,FALSE,1)");
     jdbc.update(
         "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('A','LOGIN',TRUE,TRUE)");
     jdbc.update(
@@ -114,12 +114,24 @@ class DemandWorkflowTest {
     approval = new DemandApproval(store, access, notices, push);
     required = new DemandRequired(store, access, rounds);
     formFields = new DemandFormFields(store);
-    forms = new DemandForms(store, access, permissions, rounds, required, notices);
+    DemandColumnConfig columnConfig = new DemandColumnConfig(formFields);
+    UserFormItemService formItems = mock(UserFormItemService.class);
+    when(formItems.listFormFields(anyString())).thenReturn(Collections.emptyList());
+    this.fields = formItems;
+    forms =
+        new DemandForms(
+            store,
+            access,
+            permissions,
+            rounds,
+            required,
+            notices,
+            columnConfig,
+            formItems,
+            formFields);
     departments = new DemandDepartments(store, access);
-    UserFormItemService fields = mock(UserFormItemService.class);
-    when(fields.listFormFields(anyString())).thenReturn(Collections.emptyList());
-    this.fields = fields;
-    workflow = new DemandWorkflow(store, access, fields, formFields, notices, approval);
+    workflow =
+        new DemandWorkflow(store, access, formItems, formFields, notices, approval, columnConfig);
     export = new DemandExport(workflow, formFields);
     submission = new DemandSubmission(store, access, formFields, notices, approval, push);
     reminders = new DemandReminderJob(properties, store, rounds, required, notices);
@@ -789,7 +801,7 @@ class DemandWorkflowTest {
     workflow.reply(id, "REPLY", "正式回复", 30L);
     workflow.reply(id, "NOTE", "内部备注不可导出", 30L);
     DemandExport.ExportFile file =
-        export.requests(30L, "table", "", "", "", "", "", "", "");
+        export.requests(50L, "table", "", "", "", "", "", "", "");
     assertFalse(file.truncated);
     try (XSSFWorkbook workbook = book(file)) {
       Sheet sheet = workbook.getSheetAt(0);
@@ -819,7 +831,7 @@ class DemandWorkflowTest {
     assertEquals(1, rowCount(export.requests(30L, "pending", "", "", "", "", "", "", "")));
     create(101, 10L, false);
     Map<String, Object> limited =
-        workflow.exportRows(30L, "table", "", "", "", "", "", "", "", 1);
+        workflow.exportRows(50L, "table", "", "", "", "", "", "", "", 1);
     assertEquals(true, limited.get("truncated"));
     assertEquals(1, ((List<?>) limited.get("rows")).size());
   }
@@ -1309,22 +1321,22 @@ class DemandWorkflowTest {
     assertThrows(BaseException.class, () -> workflow.detail(id, 20L, null));
     assertEquals(id, workflow.detail(id, 10L, null).get("id"));
     assertEquals(0L, workflow.list(20L, "mine", "", "", "", "", "", "", "", 1, 20).get("total"));
-    assertEquals(1L, workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(0L, workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
     assertThrows(BaseException.class, () -> workflow.reply(id, "REPLY", "未分派回复", 30L));
     assignTo(id, 30);
     assertThrows(BaseException.class, () -> workflow.reply(id, "REPLY", "越权回复", 40L));
     workflow.reply(id, "REPLY", "正式回复", 30L);
     List<Map<String, Object>> rows =
         (List<Map<String, Object>>)
-            workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("rows");
+            workflow.list(30L, "pending", "", "", "", "", "", "", "", 1, 20).get("rows");
     assertNotNull(rows.get(0).get("replyTime"));
     assertEquals(
         0L,
-        workflow.list(30L, "table", "", "", "", "", "", "2000-01-01", "2000-12-31", 1, 20)
+        workflow.list(30L, "pending", "", "", "", "", "", "2000-01-01", "2000-12-31", 1, 20)
             .get("total"));
     assertEquals(
         1L,
-        workflow.list(30L, "table", "", "", "", "", "", "2000-01-01", "2099-12-31", 1, 20)
+        workflow.list(30L, "pending", "", "", "", "", "", "2000-01-01", "2099-12-31", 1, 20)
             .get("total"));
     assertThrows(
         BaseException.class,
@@ -1853,7 +1865,7 @@ class DemandWorkflowTest {
 
     List<Map<String, Object>> rows =
         (List<Map<String, Object>>)
-            workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("rows");
+            workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("rows");
     assertEquals(Boolean.TRUE, rows.get(0).get("followupPending"));
     assertFalse(rows.get(0).containsKey("followupAt"));
   }
@@ -3289,5 +3301,118 @@ class DemandWorkflowTest {
         store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
     assertEquals(1L, countNotice(30L, DemandNotices.APPROVAL));
     approval.decide(id, body("decision", "APPROVE", "revision", revision(id)), 30L);
+  }
+
+  @Test
+  void columnConfigDropsUnknownKeysAndPersists() {
+    grant(60, DemandPermissions.FORM_MANAGE);
+    FormFieldVO field = new FormFieldVO("score", "评分", "INPUT");
+    when(fields.listFormFields("A")).thenReturn(new ArrayList<>(Collections.singletonList(field)));
+    forms.saveColumnConfig(
+        "A", body("columns", Arrays.asList("title", "score", "hacker", "score")), 50L);
+    Map<String, Object> info = forms.columnConfigInfo("A", 50L);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> columns = (List<Map<String, Object>>) info.get("columnConfig");
+    assertEquals(Arrays.asList("title", "score"), columns.stream().map(c -> c.get("key")).collect(java.util.stream.Collectors.toList()));
+    assertEquals(1, ((List<?>) info.get("fieldOptions")).size());
+    assertThrows(BaseException.class, () -> forms.saveColumnConfig("A", body("columns", "title"), 30L));
+  }
+
+  @Test
+  void listStatusFilterAndColumnValuesFollowDemandState() {
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1')");
+    String openId = create(9300, 10L, false);
+    jdbc.update(
+        "UPDATE fm_user_form_data SET original_data=? WHERE id=?",
+        "{\"title\":\"改进建议\",\"score\":\"90\"}",
+        9300);
+    FormFieldVO field = new FormFieldVO("score", "评分", "INPUT");
+    when(fields.listFormFields("A")).thenReturn(new ArrayList<>(Collections.singletonList(field)));
+    forms.saveColumnConfig(
+        "A", body("columns", Arrays.asList("title", "department", "score")), 50L);
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> openRows =
+        (List<Map<String, Object>>)
+            workflow.list(50L, "managed", "open", "", "", "", "", "", "", "", 1, 20).get("rows");
+    assertEquals(1, openRows.size());
+    assertEquals("总部 / 技术部", openRows.get(0).get("departmentText"));
+    assertEquals("90", ((Map<?, ?>) openRows.get(0).get("fieldValues")).get("score"));
+    assertEquals(
+        0L, workflow.list(50L, "managed", "closed", "", "", "", "", "", "", "", 1, 20).get("total"));
+
+    jdbc.update("UPDATE rm_demand SET progress='COMPLETED' WHERE id=?", openId);
+    assertEquals(
+        0L, workflow.list(50L, "managed", "open", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(
+        1L, workflow.list(50L, "managed", "closed", "", "", "", "", "", "", "", 1, 20).get("total"));
+
+    String rejectedId = create(9301, 10L, false);
+    jdbc.update("UPDATE rm_demand SET decision='REJECTED' WHERE id=?", rejectedId);
+    assertEquals(
+        2L, workflow.list(50L, "managed", "closed", "", "", "", "", "", "", "", 1, 20).get("total"));
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> exportRows =
+        (List<Map<String, Object>>)
+            workflow
+                .exportRows(50L, "managed", "all", "", "", "", "", "", "", "", 200)
+                .get("rows");
+    assertEquals(2, exportRows.size());
+    assertFalse(exportRows.get(0).containsKey("fieldValues"));
+  }
+
+  @Test
+  void tableScopeRequiresOwnerOrManager() throws Exception {
+    String id = create(9400, 10L, false);
+    assignTo(id, 30);
+    // 经办人只保留待办，不再拥有整单总表。
+    assertEquals(0L, workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertTrue(workflow.summary(30L, "table").isEmpty());
+    assertEquals(0, rowCount(export.requests(30L, "table", "", "", "", "", "", "", "")));
+    assertEquals(
+        1L, workflow.list(30L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    // 单据管理员与创建人仍可查看总表。
+    assertEquals(1L, workflow.list(50L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(1, workflow.summary(50L, "table").size());
+    assertEquals(1, rowCount(export.requests(50L, "table", "", "", "", "", "", "", "")));
+    assertEquals(1L, workflow.list(1L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
+    // 经办人详情仍可打开已授权收集单的需求，不影响处理。
+    assertEquals(id, workflow.detail(id, 30L, null).get("id"));
+  }
+
+  @Test
+  void handledScopeIncludesCompletedAssigned() throws Exception {
+    String open = create(9500, 10L, false);
+    assignTo(open, 30);
+    String done = create(9501, 10L, false);
+    assignTo(done, 30);
+    outcome(done, "ACCEPTED", "COMPLETED", "采纳", "完成实施");
+    String other = create(9502, 10L, false);
+    assignTo(other, 40);
+    create(9503, 10L, false);
+
+    assertEquals(2L, listHandled(30L, "all").get("total"));
+    assertEquals(1L, listHandled(30L, "open").get("total"));
+    assertEquals(1L, listHandled(30L, "closed").get("total"));
+    Map<String, Object> summary = workflow.summary(30L, "handled").get(0);
+    assertEquals(2L, ((Number) summary.get("total")).longValue());
+    assertEquals(1L, ((Number) summary.get("pending")).longValue());
+    assertEquals(2, rowCount(exportHandled(30L, "all")));
+    assertEquals(0L, workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(1L, listHandled(40L, "all").get("total"));
+    assertEquals(done, workflow.detail(done, 30L, null).get("id"));
+  }
+
+  private Map<String, Object> listHandled(Long userId, String status) {
+    String empty = "";
+    return workflow.list(
+        userId, "handled", status, empty, empty, empty, empty, empty, empty, empty, 1, 20);
+  }
+
+  private DemandExport.ExportFile exportHandled(Long userId, String status) {
+    String empty = "";
+    return export.requests(
+        userId, "handled", status, empty, empty, empty, empty, empty, empty, empty);
   }
 }

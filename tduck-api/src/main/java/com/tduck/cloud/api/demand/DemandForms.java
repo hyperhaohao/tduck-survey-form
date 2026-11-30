@@ -3,6 +3,8 @@ package com.tduck.cloud.api.demand;
 import static com.tduck.cloud.api.demand.DemandStore.*;
 
 import com.tduck.cloud.common.exception.BaseException;
+import com.tduck.cloud.form.service.UserFormItemService;
+import com.tduck.cloud.form.vo.FormFieldVO;
 import java.sql.Timestamp;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +21,9 @@ public class DemandForms {
   private final DemandRounds rounds;
   private final DemandRequired required;
   private final DemandNotices notices;
+  private final DemandColumnConfig columnConfig;
+  private final UserFormItemService formItems;
+  private final DemandFormFields formFields;
   /** 查询当前身份可见的收集单，管理查询不公开名单。 */
   public List<Map<String, Object>> list(Long userId, boolean management) {
     access.requireEnabled();
@@ -128,6 +133,10 @@ public class DemandForms {
     Map<String, Object> state = required.employeeState(key, userId, form);
     result.put("requiredOfMe", state.get("required"));
     result.put("requiredSubmitted", state.get("submitted"));
+    List<FormFieldVO> fieldList = new ArrayList<>(formItems.listFormFields(key));
+    fieldList.removeIf(formFields::isDepartmentField);
+    result.put("columnConfig", columnConfig.resolve(key, form.get("columnConfig"), fieldList));
+    result.put("fieldOptions", fieldOptions(fieldList));
     return result;
   }
   /** 设置独立业务收集配置，不能将指定人员收集单同时开放匿名。 */
@@ -265,13 +274,14 @@ public class DemandForms {
               : null;
       if (roundEnd == null) roundEnd = rounds.plusPeriod(roundStart, roundPeriod, roundDay);
     }
+    String columnConfig = resolveColumnConfig(body, old, key);
     if (old == null) {
       Map<String, Object> next =
           store.one("SELECT COALESCE(MIN(sort_no),0)-1 AS next_sort FROM rm_demand_form");
       long sortNo =
           next == null || next.get("nextSort") == null ? 0 : number(next.get("nextSort"));
       store.update(
-          "INSERT INTO rm_demand_form(form_key,summary,visibility,allow_anonymous,published,end_time,sort_no,collect_only,round_mode,round_period,round_day,round_no,round_start_time,round_end_time,reminder_mode,require_members,requires_leader_approval,approval_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO rm_demand_form(form_key,summary,visibility,allow_anonymous,published,end_time,sort_no,collect_only,round_mode,round_period,round_day,round_no,round_start_time,round_end_time,reminder_mode,require_members,requires_leader_approval,approval_mode,column_config) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
           key,
           summary,
           visibility,
@@ -289,13 +299,14 @@ public class DemandForms {
           reminderMode,
           requireMembers,
           requiresLeaderApproval,
-          approvalMode);
+          approvalMode,
+          columnConfig);
       grantCreatorManager(key);
     } else {
       long revision = Long.parseLong(String.valueOf(body.getOrDefault("revision", -1)));
       if (revision != number(old.get("revision"))) throw new BaseException("配置已变化，请刷新后重试", 409);
       store.update(
-          "UPDATE rm_demand_form SET summary=?,visibility=?,allow_anonymous=?,published=?,end_time=?,collect_only=?,round_mode=?,round_period=?,round_day=?,round_no=?,round_start_time=?,round_end_time=?,reminder_mode=?,require_members=?,requires_leader_approval=?,approval_mode=?,revision=revision+1 WHERE form_key=?",
+          "UPDATE rm_demand_form SET summary=?,visibility=?,allow_anonymous=?,published=?,end_time=?,collect_only=?,round_mode=?,round_period=?,round_day=?,round_no=?,round_start_time=?,round_end_time=?,reminder_mode=?,require_members=?,requires_leader_approval=?,approval_mode=?,column_config=?,revision=revision+1 WHERE form_key=?",
           summary,
           visibility,
           anonymous,
@@ -312,6 +323,7 @@ public class DemandForms {
           requireMembers,
           requiresLeaderApproval,
           approvalMode,
+          columnConfig,
           key);
       if (!access.hasOtherManager(key, null, null)) grantCreatorManager(key);
     }
@@ -319,6 +331,18 @@ public class DemandForms {
     store.update("UPDATE rm_demand_acl SET can_fill=TRUE WHERE form_key=? AND required=TRUE", key);
     store.update(
         "UPDATE rm_demand_acl_dept SET can_fill=TRUE WHERE form_key=? AND required=TRUE", key);
+  }
+  /** 配置保存时若未提交列配置则保留原值，避免抽屉保存误清空列设置。 */
+  private String resolveColumnConfig(Map<String, Object> body, Map<String, Object> old, String key) {
+    if (!body.containsKey("columnConfig")) {
+      return old == null ? null : jsonString(old.get("columnConfig"));
+    }
+    List<FormFieldVO> fieldList = new ArrayList<>(formItems.listFormFields(key));
+    fieldList.removeIf(formFields::isDepartmentField);
+    return columnConfig.normalize(body.get("columnConfig"), fieldList);
+  }
+  private String jsonString(Object value) {
+    return value == null ? null : String.valueOf(value);
   }
   /** 手工开启下一轮；单轮与周期均可用。 */
   @Transactional
@@ -333,6 +357,46 @@ public class DemandForms {
     if (end == null && value != null && !value.toString().trim().isEmpty())
       throw new BaseException("本轮截止期限格式无效");
     rounds.next(key, end);
+  }
+  /** 读取收集单的显示列配置与可选字段，供配置面板与列表渲染共用。 */
+  public Map<String, Object> columnConfigInfo(String key, Long userId) {
+    Map<String, Object> form = requireColumnConfigAccess(key, userId);
+    List<FormFieldVO> fieldList = new ArrayList<>(formItems.listFormFields(key));
+    fieldList.removeIf(formFields::isDepartmentField);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("columnConfig", columnConfig.resolve(key, form.get("columnConfig"), fieldList));
+    result.put("fieldOptions", fieldOptions(fieldList));
+    return result;
+  }
+  /** 保存显示列配置；仅创建人、单据管理员或全局管理员。 */
+  @Transactional
+  public void saveColumnConfig(String key, Map<String, Object> body, Long userId) {
+    requireColumnConfigAccess(key, userId);
+    List<FormFieldVO> fieldList = new ArrayList<>(formItems.listFormFields(key));
+    fieldList.removeIf(formFields::isDepartmentField);
+    String normalized = columnConfig.normalize(body.get("columns"), fieldList);
+    store.update(
+        "UPDATE rm_demand_form SET column_config=? WHERE form_key=?", normalized, key);
+  }
+  private Map<String, Object> requireColumnConfigAccess(String key, Long userId) {
+    if (store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key=? AND is_deleted=FALSE", key)
+        == 0) throw new BaseException("表单不存在");
+    if (!access.globalAdmin(userId) && !access.manage(key, userId) && !access.owner(key, userId))
+      throw new BaseException("仅该收集单的创建人或单据管理员可执行此操作", 403);
+    Map<String, Object> form = access.form(key);
+    if (form == null) throw new BaseException("表单不存在");
+    return form;
+  }
+  private List<Map<String, Object>> fieldOptions(List<FormFieldVO> fields) {
+    List<Map<String, Object>> options = new ArrayList<>();
+    for (FormFieldVO field : fields) {
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("value", field.getValue());
+      item.put("label", field.getLabel());
+      item.put("type", field.getType());
+      options.add(item);
+    }
+    return options;
   }
   /** 将 SQL 行中的轮次字段同步到管理列表行。 */
   private void copyRound(Map<String, Object> row, Map<String, Object> source) {

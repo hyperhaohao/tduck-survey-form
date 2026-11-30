@@ -1,6 +1,18 @@
 # 237 瑞玛问卷新环境部署说明
 
-**2026-11-16 已在 237（`ai-server`）部署独立实例，240 测试实例保留。** 内网入口 `http://192.168.1.237:18000`；外网分享计划使用 `http://wanghao.yun:93`，由路由器将公网端口 93 映射到 `192.168.1.237:18000`（映射待用户完成）。
+**237（`ai-server`）当前部署 2026-11-26 版本：JAR `70c989d9…`、镜像 `4a5adcc5…`、静态 158 个文件、`index.html` `1d4af960…`。** 内网入口 `http://192.168.1.237:18000`；外网 `http://wanghao.yun:93`（路由器公网端口 93 已映射并验证）。
+
+## 目录
+
+- [一、运行架构](#一运行架构)
+- [二、数据迁移](#二数据迁移)
+- [三、Casdoor](#三casdoor)
+- [四、验证记录](#四验证记录)
+- [五、外网映射与验证](#五外网映射与验证)
+- [六、维护命令](#六维护命令)
+- [七、回退](#七回退)
+- [八、用户同步（默认全量创建）](#八用户同步默认全量创建)
+- [九、未验证项](#九未验证项)
 
 ## 一、运行架构
 
@@ -20,9 +32,34 @@
 - `rm_demand_identity` 的 issuer 仍为 `http://192.168.1.237:13004`，`ruima-admin` 到本地 `ac_user.id=1` 的映射继续有效。
 - 2026-11-25 权限细分与部门主管已部署：迁移顺序为 `doc/ruima-demand-migration-20261125-capability.sql`（新建 `rm_demand_permission` 并迁移存量后台管理员为 `form.manage`）→ `doc/ruima-demand-migration-20261125-dept-leader.sql`（新增 `rm_demand_dept.leader_id`）→ 后端 → 前端。部署后 `/demand/admin` 仅全局管理员，存量后台管理员改用 `/demand/manage`「单据管理」页；组织架构与用户管理需在“平台权限授权”另行授予。回滚保留 `rm_demand_admin` 与 `user_id=0` 锁行，新表不删除。
 
+### 2.1 增量迁移清单
+
+按部署顺序执行；237 均已 applied。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
+
+| 顺序 | 文件 | 用途 |
+|---|---|---|
+| 1 | `migration-20261114-form-manager.sql` | 单据管理员、不公示 |
+| 2 | `ruima-demand-migration-20261116-voided.sql` | 收集单作废 |
+| 3 | `ruima-demand-migration-20261116-delete.sql` | 全局回收站 |
+| 4 | `ruima-demand-migration-20261117-dept-acl.sql` | 部门授权 |
+| 5 | `ruima-demand-migration-20261119-publication-state.sql` | 公示归档/删除 |
+| 6 | `ruima-demand-migration-20261119-followup.sql` | 填报者追问 |
+| 7 | `ruima-demand-migration-20261119-demand-delete-dept-sort.sql` | 需求删除、部门快照、排序 |
+| 8 | `ruima-demand-migration-20261120-collect-only.sql` | 只收集 |
+| 9 | `ruima-demand-migration-20261125-capability.sql` | 平台能力两项 |
+| 10 | `ruima-demand-migration-20261125-dept-leader.sql` | 部门主管 |
+| 11 | `ruima-demand-migration-20261125-required-round-notice.sql` | 轮次、必填、消息 |
+| 12 | `ruima-demand-migration-20261125-leader-approval.sql` | 部门主管审批 |
+| 13 | `ruima-demand-migration-20261126-multi-leader-approval.sql` | 多主管、逐级审批 |
+| 14 | `ruima-demand-migration-20261126-dingtalk-push.sql` | 钉钉推送 |
+| 15 | `ruima-demand-migration-20261127-round-model.sql` | 轮次模型 |
+| 16 | `ruima-demand-migration-20261127-required-acl.sql` | 必填 ACL |
+| 17 | `ruima-demand-migration-20261127-round-backfill.sql` | 轮次回填（可重复） |
+| 18 | `ruima-demand-migration-20261127-required-backfill.sql` | 必填回填（可重复） |
+
 ## 三、Casdoor
 
-- 新建独立应用 `admin/app-ruima-survey-237`，组织 `ruima`，未修改 240 的 `app-ruima-survey`。
+- 新建独立应用 `admin/app-ruima-survey-237`，组织 `ruima`，未修改其他应用登录配置。
 - 回调：`http://wanghao.yun:93/auth/oidc/callback`（主）、`http://192.168.1.237:18000/auth/oidc/callback`（内网备用）。
 - 应用配置：issuer `http://192.168.1.237:13004`，authorization endpoint `http://wanghao.yun:9999/login/oauth/authorize`，`redirect-uri` 与 `frontend-base` 为公网地址。
 - 内网临时切换到内网回调后，真实浏览器 Casdoor 登录成功（`ruima-admin` → 维护管理员，后台管理菜单可见）；随后已切回公网回调。
@@ -66,11 +103,14 @@
 - 2026-11-25 必填人、消息中心与部门主管审批（前后端一起部署）：迁移 `doc/ruima-demand-migration-20261125-required-round-notice.sql` 与 `doc/ruima-demand-migration-20261125-leader-approval.sql` 已执行；新增轮次/必填人列、`rm_demand_required`、`rm_demand_notice`、`rm_demand_form.requires_leader_approval` 与 `rm_demand` 审批字段。后端 115 项隔离测试、前端全量 89 项页面回归通过。JAR SHA256 `c01e62644e0fb4bf65111a5bd41620764b65ed287d42b4f31df70987a2654a4e`，应用镜像 `sha256:37ce4705c3925dc9c8efce0f654f0046ced93827ca639a71a3472f4083165449`，旧镜像 `e59fd230…` 保留为 `ruima/survey:20261125-pre-approval`；静态 156 个文件，`index.html` SHA256 `45d2ef7c981406b4d442fc46cd7fadb8e2f58a93024d3e6ad4b07ba2e818f951`，web SHA256 `6e725b0155f40358ea40f8cd39cadf8a9ececb599edfeaefd442993b426ab991`；备份 `/data/apps/ruima-survey/backups/approval-20261125-pre`（旧 JAR、镜像 ID、旧静态、17 张相关表），报告 `reports/approval-deployment-20261125.json`。app `healthy`，`/`、`/demand/home`、`/demand/forms`、`/demand/mine`、`/demand/pending`、`/demand/approvals`、`/demand/publications`、`/demand/messages`、`/demand/manage`、`/demand/users`、`/demand/admin`、`/project/my`、`/manage/user`、`/login/entry` 均 200；维护账号 `capabilities` 含 `noticeUnread/approvalPending/approver`，7 个收集配置返回 `requiresLeaderApproval/roundMode`，`/notices` 200、未登录 401，`scope=approval` 200，虚构审批 403；12 个部门主管为空、必填与消息表 0 行。真实浏览器验收（1440×900，合成部门/主管/收集单）：提交 2 条需求后主管在 `/demand/approvals` 通过 A、驳回 B，状态 `APPROVED/REJECTED`、意见与时间正确；主管收到 2 条待审批消息，填报者收到 2 条审批结果，时间线含通过与驳回记录；清理后表计数与部署前一致（4 需求、5 消息、7 已读、7 收集配置、12 部门、117 用户部门、15 ACL、104 用户、9 表单、14 答卷），合成表单/部门/用户无残留；报告 `reports/approval-acceptance-20261125.json`。代码已本地提交（后端 `6c14993`、前端 `b0dc50a`），GitHub 网络不可用未推送。
 - 2026-11-25 多主管与逐级审批（前后端一起部署）：迁移 `doc/ruima-demand-migration-20261126-multi-leader-approval.sql` 已执行，新增 `rm_demand_dept_leader`、`rm_demand_form.approval_mode`、`rm_demand.approval_mode/approval_step`、`rm_demand_approval_step/approver`、`rm_demand_notice.step_no`；旧单主管回填 11 行，7 个收集配置与 4 条存量需求均为 `NONE`，步骤与候选人 0 行。后端 123 项隔离测试（部署时 122，补充多主管 CRUD 用例后 123）、前端全量 92 项页面回归通过。JAR SHA256 `9855dbd501bf52a916d026fc66c936ce8a15a21903c528375ffc7e9b90567811`，应用镜像 `sha256:cc28f767f67bf932f1a386caf336286ba2c868ad0e01837be54d90cf5bcf3e8a`，旧镜像 `37ce4705…` 保留为 `ruima/survey:20261125-pre-multi-approval`；静态 156 个文件，`index.html` SHA256 `8ed0ab2fc4662ea1168f33f9129c161a245b2c7b1e3a58e02c11e581b9bc4724`，web SHA256 `63881ffeabac1809d7ab1f2d20eec1da3fad73e93dd26653d26c24a06db0e429`；备份 `/data/apps/ruima-survey/backups/multi-approval-20261125-pre`（旧 JAR、镜像 ID、旧静态、17 张相关表），报告 `reports/multi-approval-deployment-20261125.json`。14 个页面均 200；维护账号 `capabilities` 正常，表单返回 `approvalMode/requiresLeaderApproval`，15 个部门返回 `leaderIds/leaders/leaderNames`，`/notices` 200、未登录 401，`scope=approval` 200，虚构审批 403。技术中心成员细分在部署后执行：技术中心直属 4、机械 14、电气 8、软件 3，`rm_demand_user_dept` 总数 117 不变，主管行未改动；备份 `backups/tech-split-20261125-pre`，报告 `reports/tech-split-20261125.json`。真实浏览器合成验收（根部门无主管→技术中心主管→机械两名主管；4 条需求）：机械主管或签通过 C/D，技术主管通过 C、驳回 D；A/B 通过 API 覆盖两级通过和二级驳回；通知 `APPROVAL 12/APPROVAL_RESULT 4/NEW_DEMAND 2`，步骤状态与聚合状态正确；1440×900 与 1024×768 无横向溢出，截图 `multi-approval-237-*.png`；清理后逐表计数与部署前基线一致，报告 `reports/multi-approval-acceptance-20261125.json`；240 未更新。
 - 2026-11-26 消息中心导航（仅静态部署）：消息中心从「需求中心」子菜单移到首页下方顶级菜单，与首页同级；前端生产构建通过，93 项页面回归通过（新增顶级菜单顺序 1 项，1024/390）；后端、数据库、容器均未改动。静态 156 个文件，`index.html` SHA256 `d03cde0f054deb7ea05ba7b028ccbf42b1a3ce0d1c785fbcb9fbd82817d17ac6`，web SHA256 `5ce8b19d3ef70a37ba92887d4bf7fa1b83a3e139bf19c0dd9163c48dad5c2a87`；旧 `index.html` `8ed0ab2f…`；备份 `/data/apps/ruima-survey/backups/static-message-center-nav-20261126-pre`，报告 `reports/message-center-nav-20261126.json`；`/`、`/demand/home`、`/demand/messages`、`/demand/admin`、`/login/entry` 均 200；真实浏览器 1440 核对首页 → 消息中心顶级顺序、消息中心不在需求中心子菜单内且可打开。
-- 2026-11-26 钉钉工作通知与待办代码已在 240 测试实例部署，237 尚未迁移；等 240 真实钉钉验收通过后再执行 237 的迁移、后端和前端部署。
+- 2026-11-26 钉钉工作通知与待办代码先在测试环境部署；237 后续已部署，见下条。
 - 2026-11-26 通知完善、轮次模型、必填 ACL 与钉钉推送已部署 237（前后端一起）：迁移 `dingtalk-push`、`round-model`、`round-backfill`、`required-acl`（定向加列并转换 `rm_demand_required` 排序规则）、`required-backfill` 全部 applied；7 个收集配置 `round_mode` 由 `NONE` 统一为 `SINGLE`，`round_start_time/round_no` 补齐，必填旧表 0 行。JAR SHA256 `3b7c643d3966940f1e1d46748cea043ae3e0ee9c4850184e4d5cea44a6fd355d`，应用镜像 `sha256:dd7f05cf22784bc152e3dbafa36c33b5f4412a4f8fd26120565ba619302d49ff`，旧镜像 `cc28f767…` 保留为 `ruima/survey:pre-notify-20261126-133852`；静态 158 个文件，`index.html` SHA256 `1d4af960a02f3de3106a332f86e79e2edd57a96f8a3949c6ce9405775fb8e77e`，web SHA256 `b3ada305f9181798b8b23977576e6c0d891498a9d3665693d7749fb5df501a9f`；15 个页面 200（含 `/demand/messages`、`/demand/dingtalk`），`capabilities` 正常，required 接口 200，DingTalk status 200 且 `enabled=false/configured=false`（237 未配置钉钉凭证，页面可打开）；数据计数 forms 7、demands 4、ACL 15、部门 ACL 1、部门 15、用户 104、用户部门 117 不变，新表 0 行。备份 `backups/notify-20261126-20261126-133852`，报告 `reports/notify-deployment-20261126-20261126-133852.json`；其他容器未重启。代码未提交、未推送。
 - 2026-11-26 钉钉运行时配置：237 Compose 增加 `./runtime:/data/runtime`（compose 备份 `backups/compose.yaml.20261126-134512-pre-dingtalk`，0600），`runtime` 目录 0700、`runtime/dingtalk.json` 0600；应用重启后日志显示已加载 `/data/runtime/dingtalk.json`，`/demand/dingtalk` 200，测试连接成功（`workToken=true`、`todoToken=true`、620ms）。推送总开关已开启（`rm_demand_push_setting.enabled=true`、`event.NEW_DEMAND.work=true`）。通讯录同步增加「姓名唯一匹配」回退（`DemandDingTalkDirectory.sync`，重名标 CONFLICT）：users=100、departments=13、matched=100、pendingConfirm=1、unmatched=0、conflict=0、invalid=0；`confirm-matched` 确认 1 个，最终 mapping confirmed=100、UNMATCHED=0。石博文已创建 Casdoor `shibowen`、本地 `ac_user` 910116、加入市场部 `market`，unionId 写入 Casdoor `dingtalk`/`phone`，Outline 账号已预建并加入 `部门-市场部`、`所有人`；初始密码记录在 HAO 涉密资料「市场部」表；首次扫码未验证。王浩已绑定本地 910004。代码 JAR `70c989d977fe9b805534adaed10c3c3c11beb5b9b6a584845f331f1b4517a93f`、镜像 `sha256:4a5adcc543c0b80ef5923f5fc541a96ba688416f11c965d72177db42d1a20fee`、回退标签 `ruima/survey:pre-notify-20261126-140911`，备份 `backups/notify-20261126-20261126-140911`、报告 `reports/notify-deployment-20261126-20261126-140911.json`。待办创建人未配置，待办推送会跳过；当前未发送任何钉钉消息。密钥只保存在上述 0600 文件，未写入文档或 Git。
+- 2026-11-27 登录失效跳转修复（仅静态）：`src/api/index.js` 的 401 重新登录在 `/demand` 页面改跳 `/login/entry`，并修复过期标记复位误用 `this.$store`；生产构建 158 个文件，`index.html` SHA256 `1a5a2f5ff5c9d1b2800a881893878690930562b51b4f0a200a7397b740905015`，新 `js/app.593f1573.js` SHA256 `42f95a714a65a8505a0c69d26a0a129c8648ea7324e2b1d7683959e99e67754c`。先传 JS 后换 `index.html`，传输前后 SHA256 一致；旧 `app.335a0451.js` 保留供缓存页面回退。备份 `backups/login-redirect-20261127-pre`（旧 index、旧 app、SHA256SUMS），报告 `reports/login-redirect-deployment-20261127.json`。内网 `/`、`/demand/home`、`/demand/mine`、`/demand/forms`、`/demand/admin`、`/login/entry`、`/login`、`/project/my` 与公网 `/`、`/login/entry` 均 200，线上 `app.js` 含新跳转逻辑；后端、数据库、容器未改动；真实浏览器（无效令牌打开 `/demand/mine`）确认弹窗确认后落在 `/login/entry`，跨 Casdoor 完整登录由本人操作验证（部署前已打开的旧标签页仍运行旧脚本，需刷新）。
 
-## 五、外网映射与验证（2026-11-16 已完成）
+- 2026-11-30 列配置、评审修复、三页签与经办范围（前后端一起部署）：迁移 `ruima-demand-migration-20261128-column-config.sql` applied（round/required 回填 applied，其余 skipped）；JAR `e8d20a230c8eaa9d2c14002dd5dd8dd996432e0f201ed3cd39b9a720ee3ba6ca`，应用镜像 `4a5adcc5…` → `64f31adc…`，旧镜像保留 `ruima/survey:pre-demand-20261130-003249`；静态 158 个文件、`index.html` `aebaf67b…`、web `51d33459…`；备份 `backups/demand-20261130-20261130-003249`，报告 `reports/demand-deployment-20261130-20261130-003249.json`；15 个页面 200，column-config 200；后端 154 项、前端全量 101/101；1024 三页签（未完结默认）/`scope=table`/卡片无页面错误；其他容器未重启。
+
+## 五、外网映射与验证
 
 1. 路由器已将公网端口 93 转发到 `192.168.1.237:18000`（TCP）。
 2. 外网 `http://wanghao.yun:93` 与 `http://58.56.114.138:93` 均返回 200。
@@ -89,11 +129,13 @@ sudo docker compose down
 sudo nginx -t && sudo nginx -s reload
 ```
 
+- 备份：数据库用容器内 `mysqldump` 导出，密码从受限配置读取，不写入命令历史；静态目录、JAR 与镜像标签一并归档到 `/data/apps/ruima-survey/backups/<日期-事项>-pre`，记录 SHA256。恢复前先核对备份完整性，不在未备份时执行迁移。
+
 ## 七、回退
 
-- 240 不受影响，可继续作为回退环境。
+- 回退使用 `backups/` 中的旧 JAR、镜像标签与静态包。
 - 237 回退：`sudo docker compose -f /data/apps/ruima-survey/compose.yaml down`；删除 `ruima-survey.conf`；删除 UFW 18000 规则；恢复 `backups/nginx-pre` 中的 Nginx 配置并 reload；数据目录保留排查。
-- 新项目为独立数据库与目录，回退不涉及 240。
+- 新项目为独立数据库与目录，回退不涉及其他 Compose 项目。
 
 ## 八、用户同步（默认全量创建）
 
@@ -108,3 +150,11 @@ sudo nginx -t && sudo nginx -s reload
 - 手工执行同一条命令已验证：`created=0, skipped=104`，104 个身份映射保持不变。
 - 未登录员工首次 Casdoor 登录仍会自动创建；新员工如需提前出现在成员列表，等待每日同步或在需要时手动执行脚本。
 - 同步只创建普通本地账户，不授予平台能力、单据管理员或任何收集单权限；权限仍由「平台权限授权」和「成员权限」单独配置。
+
+## 九、未验证项
+
+- HTTPS：当前仅 HTTP 明文，证书与跳转未配置。
+- 异机备份：尚未执行；现有备份在 `/data/apps/ruima-survey/backups/`。
+- 整栈恢复：未演练。
+- 多人并发压测：未执行。
+- 业务试点验收：未完成。

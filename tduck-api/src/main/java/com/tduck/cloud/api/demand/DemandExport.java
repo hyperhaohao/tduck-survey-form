@@ -33,10 +33,25 @@ public class DemandExport {
     }
   }
 
+  /** 兼容旧调用：未指定状态时按全部处理。 */
+  public ExportFile requests(
+      Long userId,
+      String scope,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd) {
+    return requests(
+        userId, scope, "all", keyword, decision, progress, formKey, handlerId, submitStart, submitEnd);
+  }
   /** 导出当前筛选条件下的需求列表；单收集单展开题目，跨收集单追加填报内容文本。 */
   public ExportFile requests(
       Long userId,
       String scope,
+      String status,
       String keyword,
       String decision,
       String progress,
@@ -48,6 +63,7 @@ public class DemandExport {
         workflow.exportRows(
             userId,
             scope,
+            status,
             keyword,
             decision,
             progress,

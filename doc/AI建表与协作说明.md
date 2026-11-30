@@ -72,15 +72,15 @@
 
 ## 二、入口与权限
 
-| 能力 | 全局管理员 | 后台管理员 | 普通登录用户 |
+| 能力 | 全局管理员 | 单据管理（`form.manage`） | 普通登录用户 |
 |---|---|---|---|
 | AI 智能建表（原表单后台页） | 可用 | 不可用 | 不可用 |
 | 设计器 AI 协作 | 可用 | 可用 | 不可用 |
 | AI 配置（系统配置） | 可用 | 不可用 | 不可用 |
-| 修改现有表单（revise） | 全部表单 | 本人创建或 `can_manage` | 不可用 |
+| 修改现有表单（revise） | 全部表单 | 本人创建或 `can_manage`，且具备 `form.manage` | 不可用 |
 | 创建/保存普通表单 | 可用 | 可用 | 按原表单权限 |
 
-- 后端对 `/ai/**` 校验后台管理员或全局管理员；前端隐藏菜单不作为授权依据。原表单后台页的 AI 智能建表入口仅全局管理员显示，后台管理员通过设计器 AI 协作使用。
+- 后端对 `/ai/**` 校验平台「单据管理」（`form.manage`）或全局管理员；仅 `can_manage` 的单据成员不能使用 AI。前端隐藏菜单不作为授权依据。原表单后台页的 AI 智能建表入口仅全局管理员显示，单据管理者通过设计器 AI 协作使用。
 - 修改模式额外校验 `FormAuthUtils.hasPermission(formKey)`，与表单设计器原有权限一致。
 - AI 配置保存在 `sys_env_config.deepSeekEnvConfig`，仅全局管理员可维护。
 
@@ -99,7 +99,7 @@
 - 配置保存在数据库 `sys_env_config` 的 `deepSeekEnvConfig`；保存后由 `EnvConfigRefreshEvent` 立即重建服务，无需重启应用。
 - 官方 DeepSeek 域名会下发 `response_format`、`thinking` 与 `reasoning_effort`；非官方 OpenAI 兼容网关只切换模型名，不下发专有参数。
 - 测试连接会发送极小提示验证 Key 与模型；错误文本会脱敏 `sk-*` 并截断，不返回完整 Key。
-- 当前 240 测试实例使用内网 New API 网关，可用模型为 `deepseek-flash`、`deepseek-v4-flash` 等，Base URL 为 `/v1`；真实配置以管理员填写为准，本文不记录 Key。
+- 当前 237 环境使用内网 New API 网关，可用模型为 `deepseek-flash`、`deepseek-v4-flash` 等，Base URL 为 `/v1`；真实配置以管理员填写为准，本文不记录 Key。
 
 ## 四、方案模式与快速生成
 
@@ -162,7 +162,7 @@
 
 - AI 建表保存为普通表单，写入 `fm_user_form` 与 `fm_user_item`；不会写 `rm_demand_form`，不会自动发布或开放匿名。
 - 要成为需求收集单：进入「后台管理 → 收集单」，找到该表单（管理列表包含未配置的普通表单），点击「收集配置」，设置收集说明、可见范围、匿名和发布。
-- 后台管理员只能看到本人创建或 `can_manage` 的收集单；AI 建表由当前管理员创建，因此创建人可在管理列表完成配置。
+- 单据管理者只能看到本人创建或 `can_manage` 的收集单；AI 建表由当前管理员创建，因此创建人可在管理列表完成配置。
 - 原答卷仍是需求正文正本；AI 只改表单结构，不写答卷、不清理已收集数据。
 
 ## 七、接口与数据
@@ -215,7 +215,7 @@
 | `AI_EMPTY_RESULT` | 结束但内容为空（前端本地提示） | 是 | 重试 |
 
 - 参数校验、权限不足、历史硬超限和初始化异常可能由全局异常处理器返回 HTTP 200 的 JSON `Result`（`code` 400/401/403/429/500），前端按 `msg` 展示，不是 SSE 错误事件。
-- 历史限制：最多 20 条消息 / 10 轮；单条 user 4000 字符；总字符 100000；超限从旧轮次裁剪，仍超限压缩为「首条需求 + 当前表单 + 最新指令」。
+- 历史限制：最多 20 条消息；单条 user 4000 字符；总字符 100000；超限从旧消息裁剪，仍超限压缩为「首条需求 + 当前表单 + 最新指令」。
 - 认证失败或参数校验错误可能由全局异常处理器返回 HTTP 200 的 JSON `Result`（`code` 400/401/403/429）；前端先判断 `Content-Type`，不是 `text/event-stream` 时按 `msg` 展示。
 - 旧 GET 接口保留给已缓存前端；未配置时返回空流，旧前端仍可能静默，新前端使用 POST 接口并展示错误。
 
@@ -223,12 +223,14 @@
 
 前端：
 
-- `src/views/ai/form/ChatForm.vue`：独立建表页，左会话右预览。
+- `src/views/ai/form/ChatForm.vue`：建表会话页面，左会话右预览；由 `ChatFormDialog.vue` 全屏抽屉承载，没有独立路由。
+- `src/views/ai/form/ChatFormDialog.vue`：全屏抽屉容器，挂载 `ChatForm.vue`。
 - `src/views/ai/form/DesignerChat.vue`：设计器右侧可拖拽平铺面板、差异应用。
 - `src/views/ai/form/AiChatPanel.vue`：共享会话 UI、模式切换、方案记录。
 - `AiClarifyCard.vue`、`AiPlanCard.vue`：澄清卡与方案卡。
 - `aiChatMixin.js`：阶段状态机、历史裁剪、流式事件、留存；`planStore.js`：localStorage 方案记录。
 - `formBridge.js`：整表差异与应用；`convertToFields.js`：AI JSON 转设计器字段。
+- `FormPreview.vue`：建表实时预览；`thinkFilter.js`：思考内容过滤与折叠展示。
 - `src/api/ai.js`、`src/utils/sseStream.js`：POST + fetch 流式客户端；`src/views/form/index.vue`：设计器入口与 `router-view` 重载。
 
 后端：
@@ -253,11 +255,12 @@ ChatForm / DesignerChat
 
 ## 九、部署与回退
 
-- Nginx 的 `/ai/` 使用独立 location：`proxy_buffering off`、`proxy_cache off`、`proxy_http_version 1.1`、`Connection ""`、读写超时 600 秒、`gzip off`；仓库模板为 `deploy/test240/nginx.conf`，实际文件为 `/www/server/panel/vhost/nginx/ruima-survey-test.conf`，两处必须同步。
+- Nginx 的 `/ai/` 使用独立 location：`proxy_buffering off`、`proxy_cache off`、`proxy_http_version 1.1`、`Connection ""`、读写超时 600 秒、`gzip off`；237 实际文件为 `/www/server/panel/vhost/nginx/ruima-survey.conf`，修改后必须 `nginx -t` 并 reload。
 - 最小替换顺序：备份 Nginx/旧 JAR/旧静态目录 → 更新 Nginx 并 `nginx -t` reload → 部署后端 JAR → 部署前端静态资源（先资源后 `index.html`，校验 SHA256）→ 管理员填写 Key → 验收。
-- 仅前端修复可做静态-only 更新，不重启应用、不改 Nginx；本次方案卡滚动修复即按此方式替换。
+- 仅前端修复可做静态-only 更新，不重启应用、不改 Nginx。
 - 无数据库结构变更；`deepSeekEnvConfig` 由后台保存时自动创建。
-- 240 的备份目录、镜像标签、当前哈希和真实联调记录见 [240 部署说明](../deploy/test240/README.md) 第九、十节。
+- 237 的备份目录、镜像标签、当前哈希和真实联调记录见 [237 部署说明](../deploy/237/README.md)。
+- 当前 237 的 `/ai/status` 已配置，测试连接可用；模型与 Key 以管理员在配置页填写为准。
 
 ## 十、排障
 
@@ -280,7 +283,7 @@ ChatForm / DesignerChat
 - 改变题型无法安全复用 `formItemId`，前端会删除旧题并新建；方案卡会标注，应用后需检查逻辑。
 - 停止生成只关闭本地 SSE，不能中止 Hutool 上游线程与计费；这是当前成本边界。
 - 方案记录仅保存在当前浏览器，最多 20 份/作用域，不跨设备同步；没有后端表和审计。
-- 多轮历史受 20 条/10 轮/100000 字符限制；超限会裁剪，必要时压缩为「首条需求 + 当前表单 + 最新指令」。
+- 多轮历史受 20 条消息/100000 字符限制；超限会裁剪，必要时压缩为「首条需求 + 当前表单 + 最新指令」。
 - 配置刷新是单实例 Spring 本地事件；多副本部署需要额外的配置刷新机制。
 - 每用户每分钟最多 12 次 AI 请求；没有全局额度或租户配额。
 - AI 生成的是普通表单，不会自动配置收集单、发布或开放匿名。
@@ -335,6 +338,6 @@ ChatForm / DesignerChat
 ## 十四、参考
 
 - [瑞玛需求闭环开发与运行说明](瑞玛需求闭环.md)：收集单、需求处理、公示与数据边界。
-- [240 独立测试实例部署说明](../deploy/test240/README.md)：部署、Nginx、备份与真实联调记录。
+- [237 部署说明](../deploy/237/README.md)：部署、Nginx、备份与真实联调记录。
 - [前端界面与验证说明](https://github.com/hyperhaohao/tduck-front/blob/haoX/tduck-demand-loop/docs/瑞玛需求界面.md)：AI 建表/协作界面与 1024×768 布局。
 - 代码入口：[AiController](../tduck-ai/src/main/java/com/tduck/cloud/ai/controller/AiController.java)、[AiConfiguration](../tduck-ai/src/main/java/com/tduck/cloud/ai/config/AiConfiguration.java)、[DesignerChat](https://github.com/hyperhaohao/tduck-front/blob/haoX/tduck-demand-loop/src/views/ai/form/DesignerChat.vue)。

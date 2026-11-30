@@ -68,6 +68,18 @@ public class DemandController {
     forms.configure(key, body, user(r));
     return Result.success();
   }
+  /** 读取收集单显示列配置与可选字段。 */
+  @GetMapping("/admin/forms/{key}/column-config")
+  public Result<?> columnConfig(@PathVariable String key, HttpServletRequest r) {
+    return Result.success(forms.columnConfigInfo(key, user(r)));
+  }
+  /** 保存收集单显示列配置。 */
+  @PostMapping("/admin/forms/{key}/column-config")
+  public Result<?> saveColumnConfig(
+      @PathVariable String key, @RequestBody Map<String, Object> body, HttpServletRequest r) {
+    forms.saveColumnConfig(key, body, user(r));
+    return Result.success();
+  }
   /** 必填人配置、来源与本轮统计。 */
   @GetMapping("/admin/forms/{key}/required-members")
   public Result<?> requiredMembers(@PathVariable String key, HttpServletRequest r) {
@@ -249,6 +261,7 @@ public class DemandController {
   @GetMapping("/requests")
   public Result<?> requests(
       @RequestParam(defaultValue = "mine") String scope,
+      @RequestParam(defaultValue = "all") String status,
       @RequestParam(defaultValue = "") String keyword,
       @RequestParam(defaultValue = "") String decision,
       @RequestParam(defaultValue = "") String progress,
@@ -263,6 +276,7 @@ public class DemandController {
         workflow.list(
             user(r),
             scope,
+            status,
             keyword,
             decision,
             progress,
@@ -283,6 +297,7 @@ public class DemandController {
   @GetMapping("/export/requests")
   public ResponseEntity<byte[]> exportRequests(
       @RequestParam(defaultValue = "mine") String scope,
+      @RequestParam(defaultValue = "all") String status,
       @RequestParam(defaultValue = "") String keyword,
       @RequestParam(defaultValue = "") String decision,
       @RequestParam(defaultValue = "") String progress,
@@ -295,6 +310,7 @@ public class DemandController {
         export.requests(
             user(r),
             scope,
+            status,
             keyword,
             decision,
             progress,
@@ -305,7 +321,9 @@ public class DemandController {
     String name =
         "pending".equals(scope)
             ? "待我处理"
-            : ("table".equals(scope) || "managed".equals(scope)) ? "需求总表" : "我的需求";
+            : "handled".equals(scope)
+                ? "我经办的"
+                : ("table".equals(scope) || "managed".equals(scope)) ? "需求总表" : "我的需求";
     return xlsx(file, name);
   }
   /** 导出当前筛选条件下可见的公示。 */

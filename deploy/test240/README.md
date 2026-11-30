@@ -217,3 +217,46 @@ sudo nginx -t
 - 删除最后一行（2026-11-26 20:21 部署）：按用户要求去掉「单号+内容」行，正文固定三行——单据 / 填报人+部门 / 时间；钉钉仍按 Markdown 列表逐行显示，站内消息桌面 clamp 3、移动端 4。JAR `ae614c7b86a67b0fdaed72c042eae7367d418f0e5de107a756e0142ee61e8dee`、镜像 `sha256:57770c74f64762c23a375568806e4d2b6e87d931ea6cc45091bebdd1ed3414b6`、`index.html` 回到 `1d4af960a02f3de3106a332f86e79e2edd57a96f8a3949c6ce9405775fb8e77e`，备份 `backups/round-fix-20261126-201918`、回退标签 `ruima/survey-test:pre-20261126-201918`；后端 148 项、前端多行用例通过。维护管理员测试答卷 `211771`、需求 `e65ac884-6ad5-4f43-8648-730e99267124`，站内正文已核对为三行；因进入 20:00–08:00 免打扰，工作通知为 `PENDING`，计划 08:00 发送，删除该测试需求会同时取消。
 - 验收与审批路径时间修复（2026-11-26 21:29 部署）：13 项通知场景（普通成员、多管理员、匿名、部门继承、审批通过/驳回、只收集/作废、回复/分派/追问/结果/公示、无映射、免打扰、必填提醒、消息中心）全部通过，测试需求、部门、账号已清理，`EpA5AG0f` 配置与 ACL 已恢复。验收发现审批通过后补发的 `NEW_DEMAND` 时间比实际早 8 小时（05:01 vs 21:01），原因是审批路径把数据库 `create_time` 当 Timestamp 再做 Asia/Shanghai 换算；改为查询 `CONCAT('', create_time)` 取 `yyyy-MM-dd HH:mm`，提交与审批路径统一。JAR `3b7c643d3966940f1e1d46748cea043ae3e0ee9c4850184e4d5cea44a6fd355d`、镜像 `sha256:a34421a6e6ddc4e40a5711ff544c7ef80bc219dd2a70c7147e4233162f2a83a6`、`index.html` 不变 `1d4af960…`，备份 `backups/round-fix-20261126-212658`、回退标签 `ruima/survey-test:pre-20261126-212658`；后端 148 项通过。复跑 13 项场景全部通过，N6 审批后 `NEW_DEMAND` 时间已为实际提交时间 21:30。
 - 钉钉姓名匹配（2026-11-26 22:08 部署，仅后端）：`DemandDingTalkDirectory.sync` 在邮箱缺失/未命中时按姓名唯一匹配，重名双方标 `CONFLICT` 待手工处理；新增 `DemandPushTest` 两项（唯一姓名匹配、重名冲突），后端 150 项通过（DemandWorkflowTest 110、DemandPushTest 13、Oidc 4、AI 23）。240 JAR `70c989d977fe9b805534adaed10c3c3c11beb5b9b6a584845f331f1b4517a93f`、镜像 `sha256:7e79d62b21b06d4a180141e67d4fca11589dcd6455dc04c0fb2d7f6c8389f4fd`、`index.html` 不变 `1d4af960…`，备份 `backups/round-fix-20261126-220621`、回退标签 `ruima/survey-test:pre-20261126-220621`；237 随后部署同 JAR、镜像 `sha256:4a5adcc543c0b80ef5923f5fc541a96ba688416f11c965d72177db42d1a20fee`、回退标签 `ruima/survey:pre-notify-20261126-140911`，同步 100 人 matched=100、pendingConfirm=1、unmatched=0，确认后 confirmed=100（石博文已创建 Casdoor/本地账户并加入市场部）；代码未提交、未推送。
+
+## 二十一、2026-11-29 评审修复部署
+
+- 部署内容：列表补 `departmentText`（ROW_SELECT 增加 `d.department,d.anonymous`）、导出不再重复读取答卷、员工端列配置改读 `/demand-api/forms/{key}`、状态页签仅在收集单下钻后显示并移到标题与工具栏之间、后台恢复「填报人部门」列、设计器仅离开 `/project/form` 时兜底保存并在发布前确认保存落库、构建加载器增加替换命中断言。
+- 构建校验：后端 JAR SHA256 `ddd33a0730a5bf40d4fa631adb487e036e377ad5da7e287ee68579cc6abd5d9b`；前端 158 个静态文件，`index.html` SHA256 `10f33c5c68a4f454c22b596ef0f51c14028387f3edcea1c9cb2102b6e46c4ee5`（旧 `621c0dff…`）；应用镜像 `sha256:f9cdc55e0f2766a6654eafca8546097efabae2a93239ce95c5c5b8dadd70539c`（旧 `346ced68…`）。
+- 迁移：除幂等回填 `roundBackfill`、`requiredBackfill` 为 applied 外均 skipped，`columnConfig` skipped。
+- 验证：13 个页面 200；维护账号 `scope=managed` 列表 total 12，`status=open` 12、`closed` 0，行含 `departmentText`；`/demand-api/forms/{key}` 返回 7 列 `columnConfig`；导出 xlsx 返回 200、4902 字节。1024×768 浏览器：卡片总览无状态页签，下钻后页签位于收集单标题与筛选工具栏之间，「我的需求」无错误提示、页面错误 0；截图 `.tools/tabs-240-overview-1024.png`、`.tools/tabs-240-drill-1024.png`、`.tools/mine-240-1024.png`。
+- 观察：该收集单配置 8 列，1024 下表格内部横向滚动，页面本身无溢出；如要求 1024 不横向滚动，需压缩列宽或减少显示列。
+- 回退：标签 `ruima/survey-test:pre-20261129-224002`；备份 `backups/review-fix-20261129-224002`，报告 `reports/review-fix-20261129-224002.json`。回退时先恢复静态，再切回旧镜像；新增列保留。
+- 2026-11-29 补充静态部署：进入收集单后隐藏顶部「待我处理/获授权总表」范围切换，避免在表单内误点范围后退回列表、再次进入看不到状态页签；仅更新静态（158 个文件，`index.html` `161ee715a677751fc88167dfa9adb278ed151ad2424c14a79df64329f82ecb49`，旧 `10f33c5c…`），未重启应用、未改 Nginx；备份 `backups/static-hide-scope-20261129-230124`，报告 `reports/static-hide-scope-20261129-230124.json`。1024 核对：总览保留范围切换且无页签；获授权总表下钻仅状态页签、连续进入稳定；待我处理下钻不显示范围切换与页签；页面错误与失败请求 0。
+- 部署来源为本地未提交工作区（含 11-28 改动与本次评审修复）；尚未推送 GitHub；237 未更新。
+
+## 二十二、2026-11-29 待我处理与获授权总表合并
+
+- 变更：待办页移除「待我处理/获授权总表」范围切换，改为统一下钻页签「待我处理 / 未完结 / 已完结 / 全部」，默认待我处理；后端 `/requests`、`/export/requests` 增加 `pendingOnly`，在 `scope=table` 上复用 `DemandScope.pending`，与 `scope=pending` 结果一致；卡片汇总改用 `scope=table`（显示需求总数与待办数）；待办页签的表格列继续跟随收集单列配置。
+- 构建：后端 JAR SHA256 `8ea6967cdbd45ea0a3c385ad038adcc6e06f633b5a5961bc2ae28ef5233268d7`；前端 158 个静态文件，`index.html` SHA256 `0ebe2977514bc427a9358e38e14d13635d0df09ee1db5df08379b89c2611dd99`（旧 `161ee715…`）；应用镜像 `sha256:791221fbcbca19edcfee62ea329c9b6609246cd05de8fc8ffe6c26b2477def88`（旧 `f9cdc55e…`）。
+- 迁移：除幂等回填 `roundBackfill`、`requiredBackfill` 为 applied 外均 skipped。
+- 验证：后端 153 项通过（DemandWorkflowTest 113）；前端全量需求回归 97/99，两项失败均为合并后的用例预期（导出改为 `scope=table&pendingOnly=true`、列异步加载后测量省略号），修正后两项复跑通过。240 维护账号 `scope=table&pendingOnly=true` 11 条与 `scope=pending` 11 条一致，`all` 12、`open` 12、`closed` 0；导出 xlsx 返回 200、4827 字节；1024 浏览器页签顺序与默认「待我处理」正确，列表列跟随收集单配置（10 列），切换页签请求参数正确，无页面错误与失败请求；截图 `.tools/merge-pending-1024.png`、`.tools/merge-open-1024.png`、`.tools/merge-all-1024.png`。
+- 观察：该收集单配置 10 列，1024 下表格内部横向滚动，页面本身无溢出。
+- 回退：标签 `ruima/survey-test:pre-20261129-232337`；备份 `backups/merge-tabs-20261129-232337`，报告 `reports/merge-tabs-20261129-232337.json`。回退时先恢复静态，再切回旧镜像。
+- 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。
+
+## 二十三、2026-11-29 经办人仅待办、总表限管理员
+
+- 权限口径：`scope=table`（列表、汇总、导出）非全局仅允许**收集单创建人（`f.user_id`）或单据管理员（`canManage`）**；经办人只保留 `scope=pending`。`DemandAccess.table` 保留经办/管理用于详情、元数据与附件，不影响经办人处理分派给自己的需求。
+- 前端：待办页卡片对经办人只请求 `pending` 汇总（只显示有待办的单据）；管理员/全局再请求 `table` 汇总并按 formKey 合并；下钻页签仅 `selectedFormManage`（canManage/全局）显示「未完结/已完结/全部」，经办人只保留待办（页签组隐藏）；待办页签 `scope=pending`，其余页签 `scope=table`；撤销上一轮 `pendingOnly` 参数。
+- 构建：后端 JAR SHA256 `a3a5c5ec843c065a4f51427562272df7f9d5df99d74578c9e4ef1de78d3ce6ca`；前端 158 个静态文件，`index.html` SHA256 `1eaec3ac2de7cbc0c43670fc80e28e3f126b586f4bc9662344cde23f4df49c10`（旧 `0ebe2977…`）；应用镜像 `sha256:ca8ae36ed81c738062a7a0fd8046be3946cebd384acff4d3dd8b40af846a5c8a`（旧 `791221fb…`）。
+- 迁移：除幂等回填 applied 外均 skipped。
+- 验证：后端 153 项通过（DemandWorkflowTest 113，含经办人 table 列表/汇总/导出为空、pending 正常、详情可用）；前端全量需求回归 101/101 通过。240 维护管理员（全局）`scope=table` 12、`scope=pending` 11、汇总 2/2，导出 xlsx 200、4901 字节；1024 浏览器四页签/默认待我处理/列配置/切换参数正确，无页面错误；经办人范围由后端用例与前端 `handlerOnly` 角色用例覆盖（240 未用真实经办人令牌复测）。
+- 观察：该收集单配置 10 列，1024 下表格内部横向滚动，页面本身无溢出。
+- 回退：标签 `ruima/survey-test:pre-20261129-234819`；备份 `backups/handler-only-20261129-234819`，报告 `reports/handler-only-20261129-234819.json`。回退时先恢复静态，再切回旧镜像。
+- 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。
+
+## 二十四、2026-11-30 经办人经办范围与三页签
+
+- 权限：新增 `scope=handled`（当前经办人=本人且所属收集单可经办，不限状态），列表/汇总/导出复用；`scope=table` 仍仅创建人/单据管理员/全局；`DemandAccess.table` 保留详情、元数据与附件，不影响经办人处理。
+- 前端：待办页取消「待我处理」页签，只保留 `未完结 / 已完结 / 全部`，默认未完结；经办人三项请求 `scope=handled`，管理员/全局请求 `scope=table`；卡片总览用 handled + table 合并（经办人只显示其经办单据，含仅已办结的），列配置跟随收集单；批量操作在未完结页签。
+- 构建：后端 JAR SHA256 `e8d20a230c8eaa9d2c14002dd5dd8dd996432e0f201ed3cd39b9a720ee3ba6ca`；前端 158 个静态文件，`index.html` 最终 `aebaf67b248ffc9f8eb6568bf0d168c1ce8550f3800236128fe10b42ded5ab36`（首次 handled 构建 `ab2b7c19…`，静态修复 `handled-fix-static-20261130-075856`；旧 `1eaec3ac…`）；应用镜像 `sha256:b24f3cd1cb504b8f9a8caac64a2661feed0556538bb31f70b1b71d995502e6ea`（旧 `ca8ae36e…`）。
+- 迁移：除幂等回填 applied 外均 skipped。
+- 验证：后端 154 项通过（DemandWorkflowTest 114）；前端全量需求回归 101/101 通过（宽表测量已补列加载等待，发布深链单独复跑通过）。240 维护管理员（全局）`table&status=open` 12、`handled` 0、汇总 table 2 / handled 0，导出 table 4901 字节、handled 3805 字节；1024 浏览器三页签（未完结默认）/`scope=table`/列配置/卡片正常，无页面错误；经办人范围由后端用例与前端 `handlerOnly` 角色覆盖（240 未用真实经办人令牌复测）。
+- 观察：该收集单配置 10 列，1024 下表格内部横向滚动，页面本身无溢出。
+- 回退：全量部署标签 `ruima/survey-test:pre-20261130-075318`，备份 `backups/handled-tabs-20261130-075318`、报告 `reports/handled-tabs-20261130-075318.json`；静态修复备份/报告 `handled-fix-static-20261130-075856`。回退时先恢复静态，再切回旧镜像。
+- 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。

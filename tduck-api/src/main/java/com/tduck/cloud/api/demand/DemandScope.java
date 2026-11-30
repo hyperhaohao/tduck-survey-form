@@ -18,12 +18,18 @@ final class DemandScope {
     if ("mine".equals(scope)) {
       where.append(" AND d.submitter_id=?");
       args.add(userId);
+    } else if ("handled".equals(scope)) {
+      where.append(" AND d.handler_id=? AND ");
+      args.add(userId);
+      in(where, args, "d.form_key", grants.handleForms());
     } else if ("pending".equals(scope)) {
       pending(where, args, userId, grants, global);
     } else if ("table".equals(scope)) {
       if (!global) {
-        where.append(" AND ");
-        in(where, args, "d.form_key", grants.tableForms());
+        where.append(" AND (f.user_id=? OR ");
+        args.add(userId);
+        in(where, args, "f.form_key", grants.manageForms());
+        where.append(")");
       }
     } else if ("managed".equals(scope)) {
       if (!global) {

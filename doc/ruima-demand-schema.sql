@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS rm_demand_form (
  round_mode VARCHAR(16) NOT NULL DEFAULT 'SINGLE', round_period VARCHAR(16) NULL, round_day INT NULL, round_no INT NOT NULL DEFAULT 0,
  round_start_time TIMESTAMP NULL, round_end_time TIMESTAMP NULL,
  reminder_mode VARCHAR(16) NOT NULL DEFAULT 'DEFAULT', require_members BOOLEAN NOT NULL DEFAULT FALSE,
- requires_leader_approval BOOLEAN NOT NULL DEFAULT FALSE, approval_mode VARCHAR(16) NOT NULL DEFAULT 'NONE'
+ requires_leader_approval BOOLEAN NOT NULL DEFAULT FALSE, approval_mode VARCHAR(16) NOT NULL DEFAULT 'NONE',
+ column_config TEXT NULL
 );
 CREATE TABLE IF NOT EXISTS rm_demand_acl (
  form_key VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, can_fill BOOLEAN NOT NULL DEFAULT FALSE,
