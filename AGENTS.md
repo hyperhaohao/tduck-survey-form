@@ -29,9 +29,10 @@
 - 收集单可设为“只收集”：不进入正式回复、采纳与公示；需求未读时计入待我处理，打开详情标记已读后移出待办，角标同步减少。详情隐藏全部处理区，仍可查看提交内容；`read` 与删除保留，回复/采纳/分派/追问/发布接口拒绝。
 - 收集单可配置「必填人」与「本轮截止」：轮次模式为「不启用轮次」（内部 `SINGLE`，只使用整单截止时间）或 `PERIODIC`（每天/每周/每月/每季度，到期自动开下一轮）；`roundDay` 正数从周期开始、负数从周期结束倒数，历史空锚点保持原按月/季推进。必填来源统一为成员/部门 ACL 的 `required`（含下级部门）和可选的 `requireMembers` 批量规则，必填成员始终自动补 `can_fill=TRUE`（不限填报范围）。匿名提交允许但不计入必填完成；提醒按单据选择 `NONE`（不提醒）、`DEFAULT`（截止前 1 天与当天）或 `STRONG`（每日），本期站内并按配置推送钉钉。旧 `rm_demand_required` 与 `/required-members` 保留兼容双写。
 - 站内消息中心：`rm_demand_notice` 记录 `PUBLICATION/NEW_DEMAND/REPLY/RESULT/ASSIGN/FOLLOWUP/REQUIRED/APPROVAL/APPROVAL_RESULT` 事件；发布公示按可见范围扇出并排除操作人，回复/结果通知填报者，分派通知经办人，追问通知经办人与管理员，新需求通知单据管理员（提交人是唯一管理员时也通知本人），正文含单据、填报人、部门与时间；`/notices` 提供列表、单条已读与全部已读，`capabilities` 增加 `noticeUnread`。打开需求/公示详情时同步清除对应消息未读；钉钉工作通知/待办见 `doc/瑞玛钉钉推送方案.md`，应用凭证由全局管理员在 `/demand/dingtalk` 配置页维护。
-- 审批方式：`rm_demand_form.approval_mode`（`NONE/DIRECT/HIERARCHY`，默认 `NONE`）；提交时 `DemandApproval` 固化步骤、部门与候选人快照，同级或签，逐级从填报人部门到所有上级并跳过无主管部门；当前级有效审批人=固化候选人 ∪ 该步骤部门当前在职主管（排除填报人），新增主管对在途当前级即时生效、原主管保留；聚合 `PENDING` 保持到最后一层通过，中间级不进入普通待办；任一级驳回终止并通知填报人；整链无主管直接进入处理。审批中/驳回时分派/采纳/回复/追问/公示接口返回 409；开启审批时自动关闭匿名。`requires_leader_approval` 与 `leader_id` 保留兼容双写。
+- 审批方式：`rm_demand_form.approval_mode`（`NONE/DIRECT/HIERARCHY`，默认 `NONE`）；提交时 `DemandApproval` 固化步骤、部门与候选人快照，同级或签，逐级从填报人部门到所有上级并跳过无主管部门；当前级有效审批人=固化候选人 ∪ 该步骤部门当前在职主管（排除填报人），新增主管对在途当前级即时生效、原主管保留；聚合 `PENDING` 保持到最后一层通过，中间级不进入普通待办；任一级驳回终止并通知填报人；整链无主管直接进入处理。审批中/驳回时分派/采纳/回复/追问/公示接口返回 409；开启审批时自动关闭匿名。`requires_leader_approval` 与 `leader_id` 保留兼容双写。驳回后需求归入已完结（`status=closed`），不计入未完结与待办汇总；采纳结果筛选中 `APPROVAL_REJECTED` 与 `PENDING` 互斥，列表/详情/导出的采纳结果显示“已驳回”。审批记录对已处理步骤在固化候选人后补充实际处理人（按 `userId` 去重），“主管”可显示提交时未选中的后续新增主管，多人时前端标“或签”。
+- 提交附件校验：`DemandSubmission.before` 调用 `DemandFormFields.brokenAttachments` 递归扫描 `upload`/`image_upload` 字段，发现只有 `name`、没有有效 `url` 的文件时返回业务码 409「附件未上传成功，请重新上传：…」，阻止坏附件写入答卷；前端 `submitForm` 对需求收集单同样在调用接口前拦截。历史坏附件仍按原样展示“未上传成功”，不做数据修复。
 - 收集单首页可见范围跟随填报与成员权限：`LOGIN` 对所有登录用户可见可填；`SELECTED` 对 `can_fill`、`can_handle`、`can_manage` 任一成员可见，但只有 `can_fill` 能填报；非填报成员卡片显示“查看需求”，进入待我处理或获授权总表。
-- 需求导出：保留清单列；单收集单按题目追加 `填报-<label>` 列、`填报人部门` 和 `其他填报内容`；跨收集单追加 `填报内容` 文本；答案只从当前 scope 行批量读取原答卷，选择类显示 `xxxlabel`，附件带名称和 URL，旧题键进入其他填报内容；公示导出保持审核快照。
+- 需求导出：保留清单列；单收集单按题目追加 `填报-<label>` 列、`填报人部门` 和 `其他填报内容`；跨收集单追加 `填报内容` 文本；内容之后、需求编号之前固定新增「附件」列，逐行列出全部附件“文件名（下载地址）”，坏附件标“未上传成功”；答案只从当前 scope 行批量读取原答卷，选择类显示 `xxxlabel`，旧题键进入其他填报内容；公示导出保持审核快照。
 - 公示由全局管理员或该收集单的单据管理员审核后发布快照，公示前必须已有明确采纳结果（采纳/暂缓/不采纳），正式回复为选填，内部备注和草稿不能替代，私有处理进展不自动覆盖已发布内容；“不公示”记录 `publication_skipped` 并移出待办，之后可重新发布。本人数据、内部备注和附件均按实际权限隔离。登录填报者可在详情中追问本人非匿名需求，追问后需求重新进入经办人/单据管理员待办，只有新的正式回复才清除；匿名需求暂不支持在线追问。首页收集单由全局管理员拖动保存全局顺序，所有用户按该顺序看到；新建收集单默认最前，需求收集页不启用拖动。
 - 保留首页可见收集单、我的需求、待我处理、需求公示、后台管理；保留侧栏收缩、手机抽屉和未读数量角标。
 - 用户界面只显示“登录”；统一登录的技术配置仅出现在运维与代码说明中。
@@ -65,14 +66,14 @@ git rev-list --left-right --count HEAD...origin/haoX/tduck-demand-loop
 ## 架构与修改入口
 
 - Java 8、Spring Boot 2.7.8、Maven多模块、MyBatis Plus/MySQL；当前运行实例使用EHCache，不因旧文档默认新增Redis。
-- 扩展入口为 `tduck-api/src/main/java/com/tduck/cloud/api/demand/`：DemandForms收集单、DemandAccess权限、DemandPermissions平台能力、DemandScope列表与待办口径、DemandSubmission提交关联、DemandWorkflow处理、DemandExport导出、DemandGuard管理约束、DemandDepartments部门目录/成员名册/多主管、DemandFormFields填报人部门快照、DemandFileGuard附件保护、OidcController/OidcIdentityService登录；本轮新增 DemandRounds轮次推进、DemandRequired必填人、DemandNotices站内消息、DemandReminderJob每日提醒、DemandApproval三模式与逐级审批、DemandDingTalkProperties/Client/Directory、DemandPush/PushSettings、DemandDingTalkController。
+- 扩展入口为 `tduck-api/src/main/java/com/tduck/cloud/api/demand/`：DemandForms收集单、DemandAccess权限、DemandPermissions平台能力、DemandScope列表与待办口径、DemandSubmission提交关联、DemandWorkflow处理、DemandExport导出、DemandGuard管理约束、DemandDepartments部门目录/成员名册/多主管、DemandFormFields填报人部门快照与提交附件校验、DemandFileGuard附件保护、OidcController/OidcIdentityService登录；本轮新增 DemandRounds轮次推进、DemandRequired必填人、DemandNotices站内消息、DemandReminderJob每日提醒、DemandApproval三模式与逐级审批、DemandDingTalkProperties/Client/Directory、DemandPush/PushSettings、DemandDingTalkController。
 - 只收集与成员可见性：`rm_demand_form.collect_only`；`DemandScope.pending` 分为普通未办结、只收集未读、追问，全局管理员跨 ACL 看待办；`DemandAccess.canFill` 是唯一填报闸门，`visible` 仅决定列表可见；`DemandWorkflow.requireWorkflow` 拒绝只收集的处理写操作，详情/列表返回 `collectOnly`。
 - AI 建表与设计器协作在 `tduck-ai`：`AiController`（`/ai/status`、`/ai/gen-form-chat/stream`、旧 GET 兼容）、`AiConfiguration` 从 `sys_env_config.deepSeekEnvConfig` 构建普通/深入思考服务、`AiHistoryBuilder` 裁剪多轮历史并注入当前表单/方案、`AiStreamParser` 解析 `content`/`reasoning_content`。流式接口支持 `mode=create/revise`、`stage=clarify/plan/generate` 与 `planJson`；提示词为 `form-prompt-clarify.md`、`form-prompt-plan.md`、`form-prompt-deepseek.md`、`form-prompt-revise.md`。配置、模型、权限、配图与排障见 `doc/AI建表与协作说明.md`；Nginx 的 `/ai/` location 必须关闭缓冲并放宽读超时。
 - `/demand-api/*`为业务接口，`/demand/*`为前端页面；原提交接口与需求索引应保持同一事务，处理与分派保留版本校验、行锁及冲突拒绝。批量操作由前端逐条调用单条接口，不新增服务端批量事务。
 - 新增表定义见 `doc/ruima-demand-schema.sql`；仅首次初始化执行一次，后续使用增量迁移。单据管理员与不公示升级使用 `doc/migration-20261114-form-manager.sql`，只执行一次。部门快照、收集单排序与部门题移除使用 `doc/ruima-demand-migration-20261119-demand-delete-dept-sort.sql`，只执行一次；旧的 `doc/migration-20261119-dept-field.sql` 已被该迁移取代，新环境不再执行。只收集模式使用 `doc/ruima-demand-migration-20261120-collect-only.sql`，只新增 `rm_demand_form.collect_only`。公示归档/删除状态使用 `doc/ruima-demand-migration-20261119-publication-state.sql`，只新增 `rm_demand_publication` 列。平台能力细分使用 `doc/ruima-demand-migration-20261125-capability.sql`，新建 `rm_demand_permission` 并迁移存量后台管理员；部门主管标识使用 `doc/ruima-demand-migration-20261125-dept-leader.sql`，只新增 `rm_demand_dept.leader_id`；必填人与消息中心使用 `doc/ruima-demand-migration-20261125-required-round-notice.sql`，新增轮次列、`rm_demand_required` 与 `rm_demand_notice`；部门主管审批使用 `doc/ruima-demand-migration-20261125-leader-approval.sql`，只新增审批字段；多主管与逐级审批使用 `doc/ruima-demand-migration-20261126-multi-leader-approval.sql`，新增多主管表、审批模式、步骤/候选人表与通知级别并回填旧主管。不得向已有业务库重导会删表的官方初始化SQL，不重复执行独立索引创建语句。
 - 功能开关为 `ruima.demand.enabled`。存在私有数据时不能通过直接关开关并开放旧静态附件路径回退。
 - 登录保留授权码、PKCE、签名、issuer、audience、nonce、组织及禁用状态校验，使用issuer与subject映射身份，不通过邮箱/姓名合并或信任上游声明直接授予管理员。
-- 私有附件通过需求授权下载接口读取，保留旧静态路径绕过防护。新接口不能只依靠前端菜单隐藏保护。
+- 私有附件通过需求授权下载接口读取，保留旧静态路径绕过防护。新接口不能只依靠前端菜单隐藏保护。`DemandRateLimit` 对匿名查询与附件下载限速：认证用户按 `userId`、匿名按 Nginx 写入的 `X-Real-IP` 分桶（不能直接用 `remoteAddr`，反代后均为回环地址），查询 30 次/分钟、附件 120 次/分钟。
 
 ## 构建与验证
 
@@ -84,7 +85,7 @@ mvn -B -pl tduck-api -am package
 ```
 
 - 产物：`tduck-api/target/tduck-api.jar`。外部配置示例为 `tduck-api/src/main/resources/application-demand.example.yml`；真实运行配置必须留在忽略文件或服务器受限目录。
-- DemandWorkflowTest和OidcIdentityServiceTest使用隔离H2及合成登录服务。按变更覆盖越权、匿名、经办结果、备注隔离、公示快照、角标、冲突及附件；本轮另覆盖需求删除级联、部门快照与旧键过滤、采纳结果拒绝待评估、无正式回复可公示、全局排序与新建收集单置顶；本轮新增只收集待办已读清零、拒绝处理写操作、详情 flags、配置/列表、SELECTED 成员可见与填报闸门、全局管理员待办。只运行必要检查，不使用真实库当单元测试库。
+- 测试覆盖：DemandWorkflowTest和OidcIdentityServiceTest使用隔离H2及合成登录服务。按变更覆盖越权、匿名、经办结果、备注隔离、公示快照、角标、冲突及附件；本轮另覆盖需求删除级联、部门快照与旧键过滤、采纳结果拒绝待评估、无正式回复可公示、全局排序与新建收集单置顶；本轮新增只收集待办已读清零、拒绝处理写操作、详情 flags、配置/列表、SELECTED 成员可见与填报闸门、全局管理员待办、坏附件提交拒绝。只运行必要检查，不使用真实库当单元测试库。
 - 2026-11-14 单据管理员、导出与批量改造：后端25项隔离测试通过；已部署240并完成数据库增量迁移，线上接口冒烟通过，合成数据已清理；尚未推送 GitHub。历史基线：2026-11-13后端18项隔离测试、240真实API16项及员工本人登录通过；2026-11-14品牌页面另有10项隔离和10项真实浏览器检查。不是本次文档修改重新执行的结果。
 - 2026-11-14 公示前置正式回复：手工发布与自动发布入口统一要求已有 `REPLY`，新增1项隔离测试；`mvn -B -pl tduck-api -am test` 26项通过（DemandWorkflowTest 22、OidcIdentityServiceTest 4）。尚未部署、尚未推送。
 - 2026-11-14 后台管理员分级：`rm_demand_admin` 仅获后台入口与建单能力，后台列表/总表/汇总/导出按本人创建或 `can_manage` 过滤；`/admin/roles` 仍仅全局管理员，原表单数据/报表/回收站仍仅全局管理员。后端 29 项隔离测试、240真实浏览器4项通过（DemandWorkflowTest 25、OidcIdentityServiceTest 4）；已部署240（应用镜像 `sha256:b6bf2581c2e19a6b398a0deccea16ee2a2a9b9379d545221c490dc73fd9c1059`），无数据库变更；尚未推送 GitHub。
@@ -119,15 +120,23 @@ mvn -B -pl tduck-api -am package
 
 - 2026-12-04 主管调整对在途审批生效：`DemandApproval` 新增有效审批人合并（固化候选人 ∪ 步骤部门当前在职主管，排除填报人），`DemandScope`/`DemandAccess`/`DemandWorkflow` 同步列表、角标与详情鉴权；`steps` 仅对 `PENDING` 步骤合并展示并通知下一级有效审批人。新增 4 项隔离测试（新增主管可见可审、逐级下一级任务、自审批排除、其他部门隔离），后端 158 项通过；无迁移、无前端变更。
 
+- 2026-12-04 驳回归入已完结与审批记录处理人：`DemandWorkflow` 的 `status=closed` 纳入 `approval_status='REJECTED'`，`status=open` 与 pending 汇总排除驳回单；采纳结果筛选新增 `APPROVAL_REJECTED`，`PENDING` 排除驳回单；`DemandExport` 审批驳回单显示“已驳回”；`DemandApproval.steps()` 对已处理步骤补充实际处理人并去重，供前端展示“主管：宋娇娇、孙祯荣 · 处理人：孙祯荣（或签）”。DemandWorkflowTest 新增 1 项覆盖驳回后 open 为空、closed/all 各 1、待办汇总为 0、`APPROVAL_REJECTED`/`PENDING` 筛选互斥与审批记录同时含提交时主管和实际处理人；后端 159 项（DemandWorkflowTest 119）通过，前端生产构建通过、需求回归 106/106 通过。已部署 237（JAR `bb7297c2…`、镜像 `d81a3e89…`、静态 158 个文件、`index.html` `483c3854…`，备份/报告 `reject-fix-20261204-095323`）；代码未提交、未推送。
+- 2026-12-04 附件限流分桶与导出「附件」列：`DemandRateLimit` 改为认证用户 `user:<userId>`、匿名 `X-Real-IP` 分桶（查询 30 次/分钟、附件 120 次/分钟），解决 Nginx 反代后共用 `127.0.0.1` 额度导致的 429；新增 `DemandRateLimitTest` 3 项（不同用户不共享额度、第 121 次附件请求 `code=429`、匿名按 `X-Real-IP` 隔离）。`DemandFormFields.attachmentSummary` 递归收集 `upload`/`image_upload` 字段并输出“文件名（地址）”，坏附件标“未上传成功”；`DemandExport` 在内容列后新增「附件」列，单收集单与跨收集单一致。后端 164 项（DemandWorkflowTest 121、DemandRateLimitTest 3）通过。已部署 240 与 237（237：JAR `dc63f924…`、镜像 `sha256:6ae9dd3c…`、静态 157 个文件、`index.html` `e894cf6b…`，备份/报告 `attachment-ui-20261204-152051`）；代码未提交、未推送。
+
 ## 240部署边界
 
 - 测试入口 `http://192.168.1.240:18000`；原15000实例和其他应用保持。应用仅回环18001，MySQL不发布主机端口。
 - Compose及受限报告位于 `/data/apps/ruima-survey-test/`；静态页面位于 `/www/wwwroot/ruima-survey-test`；持久化数据位于 `/data/appdata/ruima-survey-test/{mysql,upload,logs}`。
 - 外部配置位于服务器受限secrets目录，只通过已配置且获授权的运维连接访问必要项，不将其复制到普通目录或Git。独立登录应用为 `admin/app-ruima-survey`，组织ruima。钉钉应用凭证可在全局管理员 `/demand/dingtalk` 配置页维护，写入同一个受限运行时目录（`runtime/dingtalk.json`，0600）；页面不回显 AppSecret。
-- 浏览器授权入口为 `http://wanghao.yun:9999/login/oauth/authorize`，令牌issuer为 `http://192.168.1.237:13004`，回调为 `http://192.168.1.240:18000/auth/oidc/callback`。不能混用浏览器入口和内部签发地址，不能复用其他应用密钥。
+- 浏览器授权入口为 `http://jnrmdq.cn:9999/login/oauth/authorize`，令牌issuer为 `http://192.168.1.237:13004`，回调为 `http://192.168.1.240:18000/auth/oidc/callback`。不能混用浏览器入口和内部签发地址，不能复用其他应用密钥。
 - 最高管理员：统一登录环境下，Casdoor 组织 `ruima` 的 `ruima-admin` 已通过 `rm_demand_identity` 映射到本地 `ac_user.id=1`（2026-11-15）；不新增代码路径、不采信 Casdoor 角色声明。回退为删除该映射行，无需重启应用。
 - 部署前重新核对当前服务、挂载、授权和回退材料；只处置本次目标。静态资源先更新资源文件、后更新index.html；核对传输前后SHA256，不能用校验不一致的包部署。已有库先备份并执行增量迁移，再部署新后端和前端；回退时先前端后后端，不删除新增列。
 - 验收后清理本次合成数据，核对既有服务基线，记录备份、保留依据、剩余风险及实际验证范围。异机备份、整栈恢复和业务验收不能由构建通过代替。
+
+- 2026-12-04 附件提交校验与 240 静态补齐：`DemandSubmission.before` 在权限校验后调用 `DemandFormFields.brokenAttachments`，递归检查 `upload`/`image_upload` 字段，只有 `name` 无有效 `url` 时返回 409；前端 `submitForm` 对需求单提交前同样拦截。新增后端用例覆盖坏附件、合法附件、普通 `name` 对象和子表单嵌套；后端 160 项（DemandWorkflowTest 120）、前端全量 e2e 114 项通过。240 部署 JAR `55086c04…`、镜像 `sha256:ab0134b4…`、静态 157 个文件、`index.html` `cee9151f…`；旧镜像保留 `ruima/survey-test:pre-attachment-guard-20261204-183550`，备份/报告 `attachment-guard-20261204-183550`；13 个页面 200，真实浏览器上传携带 token 且返回 200，合成文件已删除；`EpA5AG0f/upload_files` 坏附件接口返回 409，答卷 8→8、无残留；数据计数前后一致。237 未重新部署，代码未提交、未推送。
+- 2026-12-04 240 登录入口修复：`wanghao.yun` 在 240 无法解析、办公网返回空响应，导致点击登录跳到 `http://wanghao.yun:9999` 后空白或 502；将 240 的 `ruima.oidc.authorization-endpoint` 改为 `http://jnrmdq.cn:9999/login/oauth/authorize`，保留 `redirect-uri=http://192.168.1.240:18000/auth/oidc/callback`、`frontend-base=http://192.168.1.240:18000` 和 issuer `http://192.168.1.237:13004`。备份 `secrets/application-test.yml.bak-oidc-20261204`，报告 `reports/oidc-entry-20261204.json`；重启后 13 个页面 200，`/auth/oidc/start` 返回 jnrmdq.cn，真实浏览器进入 Casdoor 登录表单，页面错误 0。
+
+- 2026-12-04 附件缩略图、下载与导出附件列：`DemandRateLimit` 改为按认证用户 `userId`（匿名按 `X-Real-IP`）分桶，附件 120 次/分钟、查询 30 次/分钟，修复反代后所有用户共用 `127.0.0.1` 桶导致的 429 与点击无反应；`DemandExport` 在内容列后新增「附件」列，`DemandFormFields.attachmentSummary` 汇总文件名与地址，坏附件标“未上传成功”；前端详情改为缩略图卡片、点击下载并保留图片预览，Blob 按 URL 缓存，axios 解析 blob 业务错误。后端 164 项（DemandWorkflowTest 121、DemandRateLimitTest 3）、前端全量 e2e 115 项通过。已部署 240（JAR `dc63f924…`、镜像 `326d00de…`、静态 157 个文件、`index.html` `e894cf6b…`，备份/报告 `attachment-ui-20261204-212242`）；13 个页面 200，两个附件下载各 2,413,550 字节，导出含「附件」列，限流分桶实测通过；237 未更新，代码未提交、未推送。
 
 ### 237新环境
 
@@ -143,6 +152,8 @@ mvn -B -pl tduck-api -am package
 - 2026-11-30 列配置、评审修复、三页签与经办范围已部署 237：迁移 `columnConfig` applied（`roundBackfill`/`requiredBackfill` applied，其余 skipped）；JAR `e8d20a23…`、镜像 `64f31adc…`（旧 `4a5adcc5…` 保留为 `ruima/survey:pre-demand-20261130-003249`）、静态 158 个文件、`index.html` `aebaf67b…`、web `51d33459…`；备份 `backups/demand-20261130-20261130-003249`，报告 `reports/demand-deployment-20261130-20261130-003249.json`；15 个页面 200、column-config 200；1024 三页签（未完结默认）/`scope=table`/卡片无错误；后端 154、前端 101/101；其他容器未重启。
 - 2026-11-30 钉钉待办创建人配置：运行时 `runtime/dingtalk.json` 增加 `creatorUserId=910004`、`creatorUnionId`（王浩，映射 CONFIRMED），备份 `runtime/dingtalk.json.bak-20261130-creator`；重启 `app` 后已加载运行时配置，容器 healthy，`/demand/dingtalk` 200；推送表无 `NO_CREATOR` 记录，未发送测试待办。
 - 2026-12-04 部门新增主管对在途审批生效（仅后端）：JAR `fa9850889db19d7077ac04438822ed251899264b38e3998417f3e6cf078916c9`、应用镜像 `sha256:13b0ed04…`、旧镜像保留 `ruima/survey:pre-leader-sync-20261204-044450`；无迁移、无静态更新；备份 `backups/leader-sync-20261204-044450`，报告 `reports/leader-sync-deployment-20261204-044450.json`；6 个页面 200，未登录审批接口业务 `code=401`，demands 12、部门主管 16、审批步骤 8、候选人 8 前后一致，运行时 JAR SHA256 与产物一致；售后管理部 5 条在途单有效审批人为宋娇娇 910063、孙祯荣 910067；首次部署因断言误判自动回滚，修正后重试成功；240 未更新。
+- 2026-12-04 审批驳回、审批记录与附件上传鉴权已部署 237（前后端，无迁移）：JAR `bb7297c2…`、镜像 `13b0ed04…` → `sha256:d81a3e89…`、旧镜像保留 `ruima/survey:pre-reject-fix-20261204-095323`；静态 158 个文件、`index.html` `483c3854…`；备份 `backups/reject-fix-20261204-095323-pre`，报告 `reports/reject-fix-deployment-20261204-095323.json`；13 个页面 200，API 实测驳回 5 条全部移出未完结并进入已完结、`scope=approval` 0 条、已完结导出 xlsx；真实浏览器显示“已驳回”、审批记录“宋娇娇、孙祯荣（或签）· 处理人孙祯荣”、坏附件“未上传成功”，`D5zmF3Hq` 上传携带 token 并返回 200，合成上传文件已删除；数据计数前后一致，其他容器未重启。
+- 2026-12-04 附件缩略图、点击下载与导出附件列已部署 237（前后端，无迁移）：JAR `dc63f924…`、镜像 `d81a3e89…` → `sha256:6ae9dd3c…`、旧镜像保留 `ruima/survey:pre-attachment-ui-20261204-152051`；静态 157 个文件、`index.html` `483c3854…` → `e894cf6b…`；备份 `backups/attachment-ui-20261204-152051`，报告 `reports/attachment-ui-20261204-152051.json`；13 个页面 200，维护账号接口正常，导出含「附件」表头，bundle 含 `attachment-thumb`，附件限流 429/403 分桶通过，demands 12、forms 8、users 105、fm_user_form 10 前后一致；237 无已上传附件，真实下载与缩略图以 240 验收和单元测试为准；首次探针误把业务异常 HTTP 200 当失败并自动回滚，修正为读取 JSON `code` 后重试成功；其他容器未重启，代码未提交、未推送。
 
 ## 交付与接续
 

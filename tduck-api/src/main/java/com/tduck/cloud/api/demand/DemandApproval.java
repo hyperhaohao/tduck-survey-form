@@ -318,13 +318,30 @@ public class DemandApproval {
           .add(body("userId", row.get("userId"), "name", row.get("userName")));
     Long submitter = submitterOf(demandId);
     for (Map<String, Object> step : steps) {
-      step.put(
-          "approvers",
-          PENDING.equals(str(step.get("status")))
-              ? approverMaps(
-                  effectiveApprovers(
-                      str(step.get("id")), str(step.get("deptKey")), submitter))
-              : approvers.getOrDefault(str(step.get("id")), Collections.emptyList()));
+      String status = str(step.get("status"));
+      if (PENDING.equals(status)) {
+        step.put(
+            "approvers",
+            approverMaps(
+                effectiveApprovers(
+                    str(step.get("id")), str(step.get("deptKey")), submitter)));
+      } else {
+        List<Map<String, Object>> display =
+            new ArrayList<>(approvers.getOrDefault(str(step.get("id")), Collections.emptyList()));
+        // 已处理步骤补充实际操作人：部门后续新增的主管可能未在提交时候选中，但确实有权处理。
+        Object actedBy = step.get("actedBy");
+        Object actedByName = step.get("actedByName");
+        if (actedBy != null && actedByName != null) {
+          boolean present = false;
+          for (Map<String, Object> approver : display)
+            if (String.valueOf(actedBy).equals(String.valueOf(approver.get("userId")))) {
+              present = true;
+              break;
+            }
+          if (!present) display.add(body("userId", actedBy, "name", actedByName));
+        }
+        step.put("approvers", display);
+      }
       step.put("comment", step.remove("commentText"));
     }
     return steps;

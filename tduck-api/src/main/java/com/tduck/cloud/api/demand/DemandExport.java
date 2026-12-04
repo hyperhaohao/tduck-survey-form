@@ -98,6 +98,8 @@ public class DemandExport {
       headerList.add("填报内容");
       widthList.add(60);
     }
+    headerList.add("附件");
+    widthList.add(50);
     headerList.addAll(
         Arrays.asList("需求编号", "需求标题", "经办人", "采纳结果", "实施进度", "回复时间"));
     widthList.addAll(Arrays.asList(22, 42, 14, 10, 10, 20));
@@ -120,7 +122,9 @@ public class DemandExport {
           Map<String, Object> original =
               answer == null ? Collections.emptyMap() : map(answer.get("originalData"));
           cells.add(answer == null ? "" : join(answer.get("department")));
+          List<FormFieldVO> rowFields;
           if (single) {
+            rowFields = answerFields;
             for (FormFieldVO field : answerFields)
               cells.add(formFields.displayValue(field, original));
             cells.add(formFields.otherText(answerFields, original));
@@ -132,14 +136,16 @@ public class DemandExport {
               fields.removeIf(formFields::isDepartmentField);
               fieldCache.put(key, fields);
             }
+            rowFields = fields;
             cells.add(formFields.contentText(fields, original));
           }
+          cells.add(formFields.attachmentSummary(rowFields, original));
           cells.addAll(
               Arrays.asList(
                   str(row.get("requestNo")),
                   str(row.get("title")),
                   str(row.get("handlerName")),
-                  decisionLabel(row.get("decision")),
+                  decisionText(row),
                   progressLabel(row.get("progress")),
                   time(row.get("replyTime"))));
           return cells.toArray(new String[0]);
@@ -275,6 +281,12 @@ public class DemandExport {
       return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format((java.util.Date) value);
     String s = value.toString().replace('T', ' ');
     return s.length() > 19 ? s.substring(0, 19) : s;
+  }
+
+  /** 审批驳回优先显示“已驳回”，其余按采纳结果展示。 */
+  private static String decisionText(Map<String, Object> row) {
+    if ("REJECTED".equals(str(row.get("approvalStatus")))) return "已驳回";
+    return decisionLabel(row.get("decision"));
   }
 
   private static String decisionLabel(Object value) {

@@ -57,6 +57,112 @@ public class DemandFormFields {
     return JSONUtil.toJsonStr(snapshot(userId, anonymous));
   }
 
+  /** 导出“附件”列：按表单字段类型收集附件，并兼容 upload / image_upload 历史键。 */
+  public String attachmentSummary(List<FormFieldVO> fields, Map<String, Object> data) {
+    Set<String> parts = new LinkedHashSet<>();
+    if (fields != null && data != null) {
+      for (FormFieldVO field : fields) {
+        if (field == null || !isUpload(field.getType())) continue;
+        Object value = null;
+        for (String key : fieldKeys(field)) {
+          Object candidate = data.get(key);
+          if (!empty(candidate)) {
+            value = candidate;
+            break;
+          }
+        }
+        collectUploadValue(value, parts);
+      }
+    }
+    collectAttachments(data, parts);
+    return clip(String.join("、", parts));
+  }
+
+  /** 无表单字段定义时按上传键前缀收集。 */
+  public String attachmentSummary(Map<String, Object> data) {
+    Set<String> parts = new LinkedHashSet<>();
+    collectAttachments(data, parts);
+    return clip(String.join("、", parts));
+  }
+
+  private void collectAttachments(Object value, Set<String> parts) {
+    if (value instanceof Map) {
+      for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+        if (isUploadKey(entry.getKey())) collectUploadValue(entry.getValue(), parts);
+        else collectAttachments(entry.getValue(), parts);
+      }
+      return;
+    }
+    if (value instanceof Collection || (value != null && value.getClass().isArray()))
+      for (Object item : items(value)) collectAttachments(item, parts);
+  }
+
+  private void collectUploadValue(Object value, Set<String> parts) {
+    if (value instanceof Map) {
+      Map<?, ?> file = (Map<?, ?>) value;
+      String name = plain(file.get("name") == null ? "" : String.valueOf(file.get("name")));
+      String url = plain(file.get("url") == null ? "" : String.valueOf(file.get("url")));
+      if (!name.isEmpty() || !url.isEmpty()) {
+        if (missingUrl(url)) {
+          if (!name.isEmpty()) parts.add(name + "（未上传成功）");
+        } else if (!name.isEmpty()) {
+          parts.add(name + "（" + url + "）");
+        } else {
+          parts.add(url);
+        }
+        return;
+      }
+      for (Object child : file.values()) collectAttachments(child, parts);
+      return;
+    }
+    if (value instanceof Collection || (value != null && value.getClass().isArray()))
+      for (Object item : items(value)) collectUploadValue(item, parts);
+  }
+
+  /** 返回只有文件名、没有有效地址的附件名称；提交前拒绝这类历史坏数据。 */
+  public List<String> brokenAttachments(Map<String, Object> data) {
+    Set<String> names = new LinkedHashSet<>();
+    scanUploadFields(data, names);
+    return new ArrayList<>(names);
+  }
+
+  private void scanUploadFields(Object value, Set<String> names) {
+    if (value instanceof Map) {
+      for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+        if (isUploadKey(entry.getKey())) checkUploadValue(entry.getValue(), names);
+        else scanUploadFields(entry.getValue(), names);
+      }
+      return;
+    }
+    if (value instanceof Collection || (value != null && value.getClass().isArray()))
+      for (Object item : items(value)) scanUploadFields(item, names);
+  }
+
+  private void checkUploadValue(Object value, Set<String> names) {
+    if (value instanceof Map) {
+      Map<?, ?> file = (Map<?, ?>) value;
+      String name = plain(file.get("name") == null ? "" : String.valueOf(file.get("name")));
+      String url = plain(file.get("url") == null ? "" : String.valueOf(file.get("url")));
+      if (!name.isEmpty() && missingUrl(url)) {
+        names.add(name);
+        return;
+      }
+      for (Object child : file.values()) scanUploadFields(child, names);
+      return;
+    }
+    if (value instanceof Collection || (value != null && value.getClass().isArray()))
+      for (Object item : items(value)) checkUploadValue(item, names);
+  }
+
+  private boolean isUploadKey(Object key) {
+    String value = key == null ? "" : String.valueOf(key).toLowerCase(Locale.ROOT);
+    return value.startsWith("upload") || value.startsWith("image_upload");
+  }
+
+  private boolean missingUrl(String url) {
+    return url.isEmpty() || "undefined".equalsIgnoreCase(url) || "null".equalsIgnoreCase(url);
+  }
+
   /** 详情读取快照；兼容旧答卷里的 demandDept / demandDeptlabel。 */
   public List<String> resolve(
       Object stored, Map<String, Object> originalData, boolean anonymous) {

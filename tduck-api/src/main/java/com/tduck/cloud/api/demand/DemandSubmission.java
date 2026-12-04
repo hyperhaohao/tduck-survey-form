@@ -40,6 +40,9 @@ public class DemandSubmission {
       entity.setWxUserInfo(null);
       entity.setSubmitUa(null);
     }
+    List<String> broken = formFields.brokenAttachments(entity.getOriginalData());
+    if (!broken.isEmpty())
+      throw new BaseException("附件未上传成功，请重新上传：" + String.join("、", broken), 409);
     entity.setUpdateBy(null);
   }
   /** 原表单保存成功后插入处理索引，匿名码只返回一次。 */

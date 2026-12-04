@@ -549,6 +549,39 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void submissionRejectsUploadWithoutUrl() {
+    UserFormDataEntity entity = new UserFormDataEntity();
+    entity.setFormKey("A");
+    Map<String, Object> data = new LinkedHashMap<>();
+    data.put("title", "附件测试");
+    data.put("image_upload1", Collections.singletonList(body("name", "IMG_2151.jpeg")));
+    entity.setOriginalData(data);
+    entity.setDemandAnonymous(false);
+    BaseException error =
+        assertThrows(BaseException.class, () -> submission.before(entity, 10L, false));
+    assertEquals(409, error.getCode());
+    assertTrue(error.getMessage().contains("IMG_2151.jpeg"));
+
+    data.put(
+        "image_upload1",
+        Collections.singletonList(
+            body("name", "IMG_2151.jpeg", "url", "http://storage.test/u/A/IMG_2151.jpeg")));
+    data.put("person", Collections.singletonMap("name", "张三"));
+    submission.before(entity, 10L, false);
+
+    Map<String, Object> nested = new LinkedHashMap<>();
+    nested.put("title", "嵌套附件");
+    nested.put(
+        "sub_form1",
+        Collections.singletonList(
+            body("upload2", Collections.singletonList(body("name", "nested.jpg")))));
+    entity.setOriginalData(nested);
+    BaseException nestedError =
+        assertThrows(BaseException.class, () -> submission.before(entity, 10L, false));
+    assertTrue(nestedError.getMessage().contains("nested.jpg"));
+  }
+
+  @Test
   void outcomeRejectsPendingAndRequiresReason() {
     String id = create(100, 10L, false);
     assignTo(id, 30);
@@ -870,6 +903,7 @@ class DemandWorkflowTest {
       int radio = header(sheet, "填报-优先级");
       int attachment = header(sheet, "填报-附件");
       int other = header(sheet, "其他填报内容");
+      int links = header(sheet, "附件");
       int last = sheet.getRow(0).getLastCellNum() - 1;
       assertEquals("提报时间", cell(sheet, 0, 0));
       assertEquals("收集单", cell(sheet, 0, 1));
@@ -884,12 +918,16 @@ class DemandWorkflowTest {
       assertTrue(header(sheet, "填报者") < dept);
       assertTrue(dept < title);
       assertTrue(other < header(sheet, "需求编号"));
+      assertTrue(other < links);
+      assertTrue(links < header(sheet, "需求编号"));
       assertTrue(dept >= 0 && title >= 0 && radio >= 0 && attachment >= 0 && other >= 0);
       assertEquals("总部 / 技术部", cell(sheet, 1, dept));
       assertEquals("改进建议", cell(sheet, 1, title));
       assertEquals("高", cell(sheet, 1, radio));
       assertTrue(cell(sheet, 1, attachment).contains("附件.pdf"));
       assertTrue(cell(sheet, 1, attachment).contains("http://storage.test/u/A/file.pdf"));
+      assertTrue(cell(sheet, 1, links).contains("附件.pdf"));
+      assertTrue(cell(sheet, 1, links).contains("http://storage.test/u/A/file.pdf"));
       assertTrue(cell(sheet, 1, other).contains("legacyField"));
       assertTrue(cell(sheet, 1, other).contains("旧值"));
     }
@@ -920,8 +958,24 @@ class DemandWorkflowTest {
       assertEquals("实施进度", cell(sheet, 0, last - 1));
       assertEquals("回复时间", cell(sheet, 0, last));
       assertTrue(content >= 0);
+      assertTrue(header(sheet, "附件") > content);
       assertTrue(cell(sheet, 1, content).contains("需求标题：改进建议"));
     }
+  }
+
+  @Test
+  void attachmentSummaryMarksBrokenUploads() {
+    Map<String, Object> data = body("title", "附件测试");
+    data.put("upload1", Collections.singletonList(body("name", "IMG_2151.jpeg")));
+    data.put(
+        "nested",
+        Collections.singletonMap(
+            "image_upload2",
+            Collections.singletonList(
+                body("name", "漫画图.png", "url", "http://storage.test/u/A/pic.png"))));
+    String text = formFields.attachmentSummary(data);
+    assertTrue(text.contains("IMG_2151.jpeg（未上传成功）"));
+    assertTrue(text.contains("漫画图.png（http://storage.test/u/A/pic.png）"));
   }
 
   @Test
@@ -2980,6 +3034,17 @@ class DemandWorkflowTest {
         workflow.list(userId, scope, "", "", "", "", "", "", "", 1, 20).get("rows");
   }
 
+  private List<Map<String, Object>> listStatus(long userId, String scope, String status) {
+    return (List<Map<String, Object>>)
+        workflow.list(userId, scope, status, "", "", "", "", "", "", "", 1, 20).get("rows");
+  }
+
+  private List<Map<String, Object>> listDecision(
+      long userId, String scope, String status, String decision) {
+    return (List<Map<String, Object>>)
+        workflow.list(userId, scope, status, "", decision, "", "", "", "", "", 1, 20).get("rows");
+  }
+
   private void assignAs(String id, long handler, long operator) {
     workflow.assign(id, handler, revision(id), operator);
   }
@@ -3050,6 +3115,43 @@ class DemandWorkflowTest {
     assertTrue(gate.getMessage().contains("审批未通过"));
     assertFalse(flag(workflow.detail(id, 10L, null).get("canFollowUp")));
     assertEquals(0L, number(access.capabilities(20L).get("approvalPending")));
+  }
+
+  @Test
+  void approvalRejectedMovesToClosedAndShowsActedLeader() {
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String id = create(9115, 10L, false);
+    addLeader("D1", 30L, 1);
+    approval.decide(
+        id, body("decision", "REJECT", "comment", "信息不足", "revision", revision(id)), 30L);
+    assertEquals(
+        "REJECTED",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
+    // 审批驳回不再计入未完结与待办数，归入已完结并保留在全部。
+    assertTrue(listStatus(50L, "table", "open").isEmpty());
+    assertEquals(1, listStatus(50L, "table", "closed").size());
+    assertEquals(1, listStatus(50L, "table", "all").size());
+    Map<String, Object> summary = workflow.summary(50L, "table").get(0);
+    assertEquals(0L, number(summary.get("pending")));
+    // 列表行返回审批状态，前端据此在采纳结果列显示“已驳回”。
+    assertEquals(
+        "REJECTED", listStatus(50L, "table", "all").get(0).get("approvalStatus"));
+    // 采纳结果筛选：已驳回与待评估互斥。
+    assertEquals(1, listDecision(50L, "table", "all", "APPROVAL_REJECTED").size());
+    assertTrue(listDecision(50L, "table", "all", "PENDING").isEmpty());
+    // 审批记录同时展示提交时主管与实际处理的主管。
+    Map<String, Object> detail = workflow.detail(id, 50L, null);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) detail.get("approvalSteps");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> approvers =
+        (List<Map<String, Object>>) steps.get(0).get("approvers");
+    List<String> names = new ArrayList<>();
+    for (Map<String, Object> approver : approvers)
+      names.add(String.valueOf(approver.get("name")));
+    assertTrue(names.contains("人员20"));
+    assertTrue(names.contains("人员30"));
   }
 
   @Test

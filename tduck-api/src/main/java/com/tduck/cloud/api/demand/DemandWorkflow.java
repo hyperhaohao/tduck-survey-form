@@ -279,17 +279,28 @@ public class DemandWorkflow {
     DemandGrants grants = access.effectiveGrants(userId);
     DemandScope.apply(scope, userId, global, grants, where, args);
     if ("closed".equals(status)) {
-      where.append(" AND (d.progress='COMPLETED' OR d.decision='REJECTED')");
+      where.append(
+          " AND (d.progress='COMPLETED' OR d.decision='REJECTED' OR d.approval_status='REJECTED')");
     } else if ("open".equals(status)) {
-      where.append(" AND d.progress<>'COMPLETED' AND d.decision<>'REJECTED'");
+      where.append(
+          " AND d.progress<>'COMPLETED' AND d.decision<>'REJECTED' AND d.approval_status<>'REJECTED'");
     }
     if (keyword != null && !keyword.isEmpty()) {
       where.append(" AND (d.title LIKE ? OR d.request_no LIKE ? OR f.name LIKE ?)");
       for (int i = 0; i < 3; i++) args.add("%" + keyword + "%");
     }
+    if (decision != null && !decision.isEmpty()) {
+      if ("APPROVAL_REJECTED".equals(decision)) {
+        where.append(" AND d.approval_status='REJECTED'");
+      } else {
+        where.append(" AND d.decision=?");
+        args.add(decision);
+        // 审批驳回的需求显示“已驳回”，不再计入待评估筛选。
+        if ("PENDING".equals(decision)) where.append(" AND d.approval_status<>'REJECTED'");
+      }
+    }
     for (String[] filter :
         new String[][] {
-          {"d.decision", decision},
           {"d.progress", progress},
           {"d.form_key", formKey},
           {"d.handler_id", handlerId}
@@ -374,10 +385,10 @@ public class DemandWorkflow {
     if ("pending".equals(scope) || "approval".equals(scope)) pendingExpression = "COUNT(*)";
     else if ("mine".equals(scope))
       pendingExpression =
-          "SUM(CASE WHEN (c.collect_only IS NULL OR c.collect_only=FALSE) AND d.decision<>'REJECTED' AND d.progress<>'COMPLETED' THEN 1 ELSE 0 END)";
+          "SUM(CASE WHEN d.approval_status='REJECTED' THEN 0 WHEN (c.collect_only IS NULL OR c.collect_only=FALSE) AND d.decision<>'REJECTED' AND d.progress<>'COMPLETED' THEN 1 ELSE 0 END)";
     else
       pendingExpression =
-          "SUM(CASE WHEN c.collect_only=TRUE THEN CASE WHEN d.public_version>COALESCE(r.seen_version,1) THEN 1 ELSE 0 END ELSE CASE WHEN (d.decision<>'REJECTED' AND d.progress<>'COMPLETED') OR d.followup_at IS NOT NULL THEN 1 ELSE 0 END END)";
+          "SUM(CASE WHEN d.approval_status='REJECTED' THEN 0 WHEN c.collect_only=TRUE THEN CASE WHEN d.public_version>COALESCE(r.seen_version,1) THEN 1 ELSE 0 END ELSE CASE WHEN (d.decision<>'REJECTED' AND d.progress<>'COMPLETED') OR d.followup_at IS NOT NULL THEN 1 ELSE 0 END END)";
     String unreadExpression =
         "approval".equals(scope)
             ? "0"

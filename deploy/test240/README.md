@@ -17,7 +17,7 @@
 ## 二、登录与表单
 
 - 独立应用 `admin/app-ruima-survey`，组织 `ruima`，回调精确为 `http://192.168.1.240:18000/auth/oidc/callback`。
-- 浏览器授权入口使用 `http://wanghao.yun:9999/login/oauth/authorize`，签发者仍为 `http://192.168.1.237:13004`；令牌和公钥接口走内网。二者不能混淆，否则上游登录可能提示回调域名错误。
+- 浏览器授权入口使用 `http://jnrmdq.cn:9999/login/oauth/authorize`，签发者仍为 `http://192.168.1.237:13004`；令牌和公钥接口走内网。二者不能混淆，否则上游登录可能提示回调域名错误。
 - 员工界面只显示“登录”。客户端密钥仅存本实例必要运行配置，禁止复用其他应用密钥或入库。
 - 登录不会自动授予管理员；本次成功登录账户已显式开通测试管理员，并授权样例收集单的填报和经办能力。
 - 保留“需求征集（测试）”样例收集单 `EpA5AG0f`。原表单组件的 `scheme` 必须包含 `config`；附件 `accept` 采用数组，与当前生成器一致。
@@ -260,3 +260,29 @@ sudo nginx -t
 - 观察：该收集单配置 10 列，1024 下表格内部横向滚动，页面本身无溢出。
 - 回退：全量部署标签 `ruima/survey-test:pre-20261130-075318`，备份 `backups/handled-tabs-20261130-075318`、报告 `reports/handled-tabs-20261130-075318.json`；静态修复备份/报告 `handled-fix-static-20261130-075856`。回退时先恢复静态，再切回旧镜像。
 - 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。
+
+## 二十五、2026-12-04 附件提交校验与静态补齐
+
+- 背景：历史附件只有文件名、没有地址，根因是 el-upload 未携带 token 导致上传 403，生成器仍把响应当成成功；237 已部署 token 与展示修复。本次补充提交时校验：后端 `DemandFormFields.brokenAttachments` 递归检查 `upload`/`image_upload` 字段，`DemandSubmission.before` 对坏附件返回 409；前端填报页 `submitForm` 同步拦截。
+- 构建：后端 160 项（DemandWorkflowTest 120）通过；JAR SHA256 `55086c04dcc4b1371d4b2fd53f489abc386d0b85acf788526d03daeda92c7ddb`。前端生产构建通过，全量 e2e 114 项通过；静态 157 个文件，`index.html` SHA256 `cee9151f2b6341c661c44f43a27c37967ce45cb925533ba9f12d2c278e0fd36b`，web 包 `a81d2297…`。
+- 部署：应用镜像 `cab49832…` → `sha256:ab0134b4135f9f49b5f6f1ff4f1e2126320a0dfeffa5765bc7d264d6e6024739`，旧镜像保留为 `ruima/survey-test:pre-attachment-guard-20261204-183550`；无数据库迁移；静态先资源后 `index.html`，逐文件 SHA256 校验通过；备份/报告 `attachment-guard-20261204-183550`。
+- 验证：13 个页面 200；`capabilities`、后台收集单、审批范围、通知接口正常；真实浏览器在 `EpA5AG0f` 上传合成小图，请求携带 `token`、返回 200，合成文件已按精确路径删除；调用 `/user/form/data/create` 提交 `upload_files: [{name: "SYN-ATTACH-GUARD.jpg"}]` 返回 `code=409`，`fm_user_form_data` 8→8、无残留；需求 12、收集配置 2、用户 5、原表单 6 前后一致。
+- 回退：从 `backups/attachment-guard-20261204-183550` 恢复静态，切回 `ruima/survey-test:pre-attachment-guard-20261204-183550` 并重启 app；无数据库变更。237 未重新部署；代码未提交、未推送。
+
+## 二十六、2026-12-04 240 登录入口修复
+
+- 现象：打开 240 后点击登录跳到 `http://wanghao.yun:9999`，页面空白或 502，无法进入登录表单。
+- 原因：`secrets/application-test.yml` 的 `ruima.oidc.authorization-endpoint` 指向 `http://wanghao.yun:9999/login/oauth/authorize`；240 上 `wanghao.yun` 无法解析，办公网访问也返回空响应。`jnrmdq.cn:9999` 从 240 和办公网均返回 200，与 237 的登录入口一致。
+- 变更：仅将 240 的 `authorization-endpoint` 改为 `http://jnrmdq.cn:9999/login/oauth/authorize`；备份 `secrets/application-test.yml.bak-oidc-20261204`（root 0600），报告 `reports/oidc-entry-20261204.json`；重启 app 后 `healthy`。未改代码、未改 237。
+- 验证：`/auth/oidc/start` 返回 origin `http://jnrmdq.cn:9999`，`redirect_uri` 仍为 `http://192.168.1.240:18000/auth/oidc/callback`；真实浏览器点击登录进入 Casdoor 登录表单（标题 `Ruima Electric`，用户名/密码/Sign In），页面错误为 0；13 个页面 200。
+- 未在自动化中填写账号密码，完整登录仍由用户使用本人账号验证。
+- 回退：恢复上述备份文件并重启 app；237 不受影响；代码未提交、未推送。
+
+## 二十七、2026-12-04 附件缩略图、点击下载与导出附件列
+
+- 背景：240 需求 `REQ-20261204-1D2923FB` 的两个附件链接点击无反应。核实附件 URL 与磁盘文件均正常；后端日志在 20:20 出现 429，原因是 `DemandRateLimit` 以 `remoteAddr` 为键，经 Nginx 反代后所有用户共享 `127.0.0.1` 的 30 次/分钟额度；同时 axios 对 blob 业务错误静默 resolve，前端只显示笼统结果。
+- 代码：限流按登录用户或 `X-Real-IP` 分桶，查询 30 次/分钟、附件 120 次/分钟；详情附件改为缩略图卡片，点击缩略图或文件名授权下载，图片保留「预览」，Blob 按 URL 缓存并在抽屉关闭时释放；axios 解析 blob 业务错误；导出在内容列后新增「附件」列（文件名和下载地址，坏附件标“未上传成功”）。
+- 构建：后端 164 项（DemandWorkflowTest 121、DemandRateLimitTest 3）通过；JAR SHA256 `dc63f924c4c197c3af0662dfd64dcc2270b16f24003917e1167ef10e0db373a8`。前端生产构建通过，全量 e2e 115 项通过；静态 157 个文件，`index.html` SHA256 `e894cf6b5513ab0adc32b205e058256fae38bcbcc587b79b16e5f753b2d85f42`。
+- 部署：应用镜像 `sha256:ab0134b4…` → `sha256:326d00de88719902e51771b9ab96561b50f40d9380af224e1b88a035bcce7544`，旧镜像保留 `ruima/survey-test:pre-attachment-ui-20261204-212242`；无数据库迁移；备份/报告 `attachment-ui-20261204-212242`；静态首版 `5a17a108…` 的缩略图仅接受 `image/*`，与授权下载返回的 `application/octet-stream` 不符；修正后仅重发静态，最终 `index.html` `e894cf6b…`，备份/报告 `static-attachment-ui-fix-20261204-220444`，应用未重启。补充验证报告 `reports/attachment-ui-verify-20261204.json`。
+- 验证：13 个页面 200；维护账户登录后对 `REQ-20261204-1D2923FB` 的两个附件分别下载返回 200（各 2,413,550 字节）；真实浏览器打开该需求详情，两处附件均渲染缩略图，点击文件名触发下载，点「预览」打开大图弹窗，页面错误为 0；导出 xlsx 含「附件」表头、`.png` 文件名与 `/u/` 地址；直接访问 18001 连续 121 次附件请求返回业务码 429，换 `X-Real-IP` 后返回 403（未被同一桶限流）；线上 bundle `chunk-7c47d2ad.91ebf113.js` 含 `attachment-thumb`。需求 14、收集配置 2、用户 5、原表单 6 前后一致。
+- 回退：从 `backups/attachment-ui-20261204-212242` 恢复静态，切回 `ruima/survey-test:pre-attachment-ui-20261204-212242` 并重启 app；无数据库变更。237 未重新部署；代码未提交、未推送。
