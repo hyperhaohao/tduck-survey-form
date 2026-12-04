@@ -142,6 +142,7 @@ mvn -B -pl tduck-api -am package
 
 - 2026-11-30 列配置、评审修复、三页签与经办范围已部署 237：迁移 `columnConfig` applied（`roundBackfill`/`requiredBackfill` applied，其余 skipped）；JAR `e8d20a23…`、镜像 `64f31adc…`（旧 `4a5adcc5…` 保留为 `ruima/survey:pre-demand-20261130-003249`）、静态 158 个文件、`index.html` `aebaf67b…`、web `51d33459…`；备份 `backups/demand-20261130-20261130-003249`，报告 `reports/demand-deployment-20261130-20261130-003249.json`；15 个页面 200、column-config 200；1024 三页签（未完结默认）/`scope=table`/卡片无错误；后端 154、前端 101/101；其他容器未重启。
 - 2026-11-30 钉钉待办创建人配置：运行时 `runtime/dingtalk.json` 增加 `creatorUserId=910004`、`creatorUnionId`（王浩，映射 CONFIRMED），备份 `runtime/dingtalk.json.bak-20261130-creator`；重启 `app` 后已加载运行时配置，容器 healthy，`/demand/dingtalk` 200；推送表无 `NO_CREATOR` 记录，未发送测试待办。
+- 2026-12-04 部门新增主管对在途审批生效（仅后端）：JAR `fa9850889db19d7077ac04438822ed251899264b38e3998417f3e6cf078916c9`、应用镜像 `sha256:13b0ed04…`、旧镜像保留 `ruima/survey:pre-leader-sync-20261204-044450`；无迁移、无静态更新；备份 `backups/leader-sync-20261204-044450`，报告 `reports/leader-sync-deployment-20261204-044450.json`；6 个页面 200，未登录审批接口业务 `code=401`，demands 12、部门主管 16、审批步骤 8、候选人 8 前后一致，运行时 JAR SHA256 与产物一致；售后管理部 5 条在途单有效审批人为宋娇娇 910063、孙祯荣 910067；首次部署因断言误判自动回滚，修正后重试成功；240 未更新。
 
 ## 交付与接续
 

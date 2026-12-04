@@ -1,6 +1,6 @@
 # 237 瑞玛问卷新环境部署说明
 
-**237（`ai-server`）当前部署 2026-11-26 版本：JAR `70c989d9…`、镜像 `4a5adcc5…`、静态 158 个文件、`index.html` `1d4af960…`。** 内网入口 `http://192.168.1.237:18000`；外网 `http://wanghao.yun:93`（路由器公网端口 93 已映射并验证）。
+**237（`ai-server`）当前部署 2026-12-04 后端版本：JAR `fa985088…`、镜像 `sha256:13b0ed04…`；静态保持 2026-11-30 的 158 个文件、`index.html` `aebaf67b…`。** 内网入口 `http://192.168.1.237:18000`；外网 `http://wanghao.yun:93`（路由器公网端口 93 已映射并验证）。
 
 ## 目录
 
@@ -56,6 +56,7 @@
 | 16 | `ruima-demand-migration-20261127-required-acl.sql` | 必填 ACL |
 | 17 | `ruima-demand-migration-20261127-round-backfill.sql` | 轮次回填（可重复） |
 | 18 | `ruima-demand-migration-20261127-required-backfill.sql` | 必填回填（可重复） |
+| 19 | `ruima-demand-migration-20261128-column-config.sql` | 按收集单列配置 |
 
 ## 三、Casdoor
 
@@ -109,6 +110,8 @@
 - 2026-11-27 登录失效跳转修复（仅静态）：`src/api/index.js` 的 401 重新登录在 `/demand` 页面改跳 `/login/entry`，并修复过期标记复位误用 `this.$store`；生产构建 158 个文件，`index.html` SHA256 `1a5a2f5ff5c9d1b2800a881893878690930562b51b4f0a200a7397b740905015`，新 `js/app.593f1573.js` SHA256 `42f95a714a65a8505a0c69d26a0a129c8648ea7324e2b1d7683959e99e67754c`。先传 JS 后换 `index.html`，传输前后 SHA256 一致；旧 `app.335a0451.js` 保留供缓存页面回退。备份 `backups/login-redirect-20261127-pre`（旧 index、旧 app、SHA256SUMS），报告 `reports/login-redirect-deployment-20261127.json`。内网 `/`、`/demand/home`、`/demand/mine`、`/demand/forms`、`/demand/admin`、`/login/entry`、`/login`、`/project/my` 与公网 `/`、`/login/entry` 均 200，线上 `app.js` 含新跳转逻辑；后端、数据库、容器未改动；真实浏览器（无效令牌打开 `/demand/mine`）确认弹窗确认后落在 `/login/entry`，跨 Casdoor 完整登录由本人操作验证（部署前已打开的旧标签页仍运行旧脚本，需刷新）。
 
 - 2026-11-30 列配置、评审修复、三页签与经办范围（前后端一起部署）：迁移 `ruima-demand-migration-20261128-column-config.sql` applied（round/required 回填 applied，其余 skipped）；JAR `e8d20a230c8eaa9d2c14002dd5dd8dd996432e0f201ed3cd39b9a720ee3ba6ca`，应用镜像 `4a5adcc5…` → `64f31adc…`，旧镜像保留 `ruima/survey:pre-demand-20261130-003249`；静态 158 个文件、`index.html` `aebaf67b…`、web `51d33459…`；备份 `backups/demand-20261130-20261130-003249`，报告 `reports/demand-deployment-20261130-20261130-003249.json`；15 个页面 200，column-config 200；后端 154 项、前端全量 101/101；1024 三页签（未完结默认）/`scope=table`/卡片无页面错误；其他容器未重启。
+- 2026-11-30 钉钉待办创建人配置：运行时 `/data/runtime/dingtalk.json` 增加 `creatorUserId=910004`、`creatorUnionId`（王浩，通讯录映射 CONFIRMED，姓名 HEX 校验 `E78E8BE6B5A9`），原文件备份 `runtime/dingtalk.json.bak-20261130-creator`（0600）；重启 `app` 后日志显示已加载运行时配置，容器 healthy，`/demand/dingtalk` 200；推送表无 `NO_CREATOR` 历史记录（SENT 9、NO_MAPPING 5、NOTICE_READ 2），未发送测试待办；其他容器未重启。
+- 2026-12-04 部门新增主管对在途审批生效（仅后端）：JAR `fa9850889db19d7077ac04438822ed251899264b38e3998417f3e6cf078916c9`，应用镜像 `64f31adc…` → `sha256:13b0ed04d34f647ac6801df8e5fb6691e25bfd4cf7bf3cf111e8a21491fe4268`，旧镜像保留 `ruima/survey:pre-leader-sync-20261204-044450`；无迁移、无静态更新；备份 `backups/leader-sync-20261204-044450`，报告 `reports/leader-sync-deployment-20261204-044450.json`；6 个页面 200，未登录审批接口返回业务 `code=401`，数据计数 demands 12、部门主管 16、审批步骤 8、候选人 8 前后一致，容器 healthy，运行时 JAR SHA256 与构建产物一致。售后管理部 `service` 当前 5 条在途审批单的有效审批人为宋娇娇 910063、孙祯荣 910067（原固化仅宋娇娇）；首次部署因未登录接口按 HTTP 200 返回业务 401 的断言误判并自动回滚，修正断言后重试成功。其他容器未重启；240 未更新。
 
 ## 五、外网映射与验证
 
