@@ -329,15 +329,19 @@ public class DemandAccess {
     m.put("noticeUnread", noticeUnread);
     long approvalPending = 0;
     try {
-      approvalPending =
-          store.count(
+      StringBuilder approvalSql =
+          new StringBuilder(
               "SELECT COUNT(*) FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key AND f.is_deleted=FALSE"
                   + " WHERE d.approval_status='PENDING' AND (EXISTS(SELECT 1 FROM rm_demand_approval_step s "
                   + "JOIN rm_demand_approval_approver a ON a.step_id=s.id WHERE s.demand_id=d.id "
                   + "AND s.status='PENDING' AND a.user_id=?) OR (d.approval_leader_id=? AND "
-                  + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)))",
-              userId,
-              userId);
+                  + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)) OR ");
+      List<Object> approvalArgs = new ArrayList<>();
+      approvalArgs.add(userId);
+      approvalArgs.add(userId);
+      DemandScope.currentLeader(approvalSql, approvalArgs, "d", userId);
+      approvalSql.append(')');
+      approvalPending = store.count(approvalSql.toString(), approvalArgs.toArray());
     } catch (org.springframework.dao.DataAccessException error) {
       log.warn("审批字段尚未就绪，暂不返回待审批数");
     }

@@ -43,10 +43,26 @@ final class DemandScope {
           " AND d.approval_status='PENDING' AND (EXISTS(SELECT 1 FROM rm_demand_approval_step s "
               + "JOIN rm_demand_approval_approver a ON a.step_id=s.id WHERE s.demand_id=d.id "
               + "AND s.status='PENDING' AND a.user_id=?) OR (d.approval_leader_id=? AND "
-              + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)))");
+              + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)) OR ");
       args.add(userId);
       args.add(userId);
+      currentLeader(where, args, "d", userId);
+      where.append(')');
     } else throw new BaseException("列表类型无效");
+  }
+  /** 当前级步骤部门主管可审批；仅 PENDING 步骤，排除填报人本人。 */
+  static void currentLeader(
+      StringBuilder where, List<Object> args, String demandAlias, Long userId) {
+    where.append(
+            "EXISTS(SELECT 1 FROM rm_demand_approval_step s3 "
+                + "JOIN rm_demand_dept_leader l3 ON l3.dept_key=s3.dept_key ")
+        .append("WHERE s3.demand_id=")
+        .append(demandAlias)
+        .append(".id AND s3.status='PENDING' AND l3.user_id=? AND ")
+        .append(demandAlias)
+        .append(".submitter_id<>?)");
+    args.add(userId);
+    args.add(userId);
   }
   /** 未办结待办、只收集未读与填报者追问三类待办。 */
   static void pending(

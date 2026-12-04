@@ -3185,6 +3185,75 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void leaderAddedAfterSubmissionCanViewAndApprove() {
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String id = create(9230, 10L, false);
+    assertEquals(0, listScope(30L, "approval").size());
+    assertEquals(0L, number(access.capabilities(30L).get("approvalPending")));
+    addLeader("D1", 30L, 1);
+    assertEquals(1, listScope(30L, "approval").size());
+    assertEquals(1L, number(access.capabilities(30L).get("approvalPending")));
+    Map<String, Object> detail = workflow.detail(id, 30L, null);
+    assertEquals("PENDING", detail.get("approvalStatus"));
+    assertTrue(flag(detail.get("canApprove")));
+    List<?> approvers =
+        (List<?>) listScope(30L, "approval").get(0).get("approvalApprovers");
+    assertTrue(approvers.contains("人员20"));
+    assertTrue(approvers.contains("人员30"));
+    assertEquals(1, listScope(20L, "approval").size());
+    assertEquals(1L, number(access.capabilities(20L).get("approvalPending")));
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "同意", "revision", revision(id)), 30L);
+    assertEquals(
+        "APPROVED",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
+    assertEquals(0, listScope(20L, "approval").size());
+    assertEquals(0, listScope(30L, "approval").size());
+    assertEquals(0L, number(access.capabilities(30L).get("approvalPending")));
+  }
+
+  @Test
+  void leaderAddedAfterSubmissionReceivesNextLevelTask() {
+    setupLeader(10L, "D2", 30L);
+    addLeader("D1", 60L, 0);
+    configureApprovalMode("HIERARCHY");
+    String id = create(9240, 10L, false);
+    addLeader("D1", 20L, 1);
+    assertEquals(0, listScope(20L, "approval").size());
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "组内同意", "revision", revision(id)), 30L);
+    assertEquals(1, listScope(20L, "approval").size());
+    assertEquals(1L, countNotice(20L, DemandNotices.APPROVAL));
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "部门同意", "revision", revision(id)), 20L);
+    assertEquals(
+        "APPROVED",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
+  }
+
+  @Test
+  void submitterAddedAsLeaderCannotApproveOwnDemand() {
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String id = create(9250, 10L, false);
+    addLeader("D1", 10L, 1);
+    assertEquals(0, listScope(10L, "approval").size());
+    assertEquals(0L, number(access.capabilities(10L).get("approvalPending")));
+    assertFalse(flag(workflow.detail(id, 10L, null).get("canApprove")));
+  }
+
+  @Test
+  void leaderOfOtherDepartmentCannotSeePendingDemand() {
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String id = create(9260, 10L, false);
+    addLeader("D3", 60L, 0);
+    assertEquals(0, listScope(60L, "approval").size());
+    assertThrows(BaseException.class, () -> workflow.detail(id, 60L, null));
+  }
+
+  @Test
   void hierarchyApprovesLevelByLevelAndKeepsAggregatePending() {
     setupLeader(10L, "D2", 30L);
     addLeader("D1", 20L, 0);

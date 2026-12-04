@@ -424,6 +424,15 @@ public class DemandWorkflow {
                           + "WHERE s.demand_id=? AND a.user_id=?",
                       demandId,
                       userId)
+                  > 0
+              || store.count(
+                      "SELECT COUNT(*) FROM rm_demand_approval_step s "
+                          + "JOIN rm_demand_dept_leader l ON l.dept_key=s.dept_key "
+                          + "JOIN rm_demand dd ON dd.id=s.demand_id "
+                          + "WHERE s.demand_id=? AND s.status='PENDING' AND l.user_id=? AND dd.submitter_id<>?",
+                      demandId,
+                      userId,
+                      userId)
                   > 0;
     }
     if (!staff && !own && !anonymous && !approver)

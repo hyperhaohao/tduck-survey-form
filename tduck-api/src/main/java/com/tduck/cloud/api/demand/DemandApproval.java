@@ -98,7 +98,13 @@ public class DemandApproval {
     if (step == null || !PENDING.equals(str(step.get("status"))))
       throw new BaseException("审批步骤已变化，请刷新后重试", 409);
     String stepId = str(step.get("id"));
-    if (userId == null || !isApprover(stepId, userId))
+    if (userId == null
+        || !isEffectiveApprover(
+            stepId,
+            str(step.get("deptKey")),
+            number(demand.get("submitterId")),
+            userId,
+            str(step.get("status"))))
       throw new BaseException("仅当前审批人可操作", 403);
     if (number(body.get("revision")) == null
         || !number(body.get("revision")).equals(number(demand.get("revision"))))
@@ -116,7 +122,7 @@ public class DemandApproval {
       notices.readApprovalStep(demandId, (int) currentStep);
       Map<String, Object> next =
           store.one(
-              "SELECT id,step_no,dept_name FROM rm_demand_approval_step WHERE demand_id=? AND step_no=? ORDER BY step_no LIMIT 1",
+              "SELECT id,step_no,dept_key,dept_name FROM rm_demand_approval_step WHERE demand_id=? AND step_no=? ORDER BY step_no LIMIT 1",
               demandId,
               currentStep + 1);
       if (next != null) {
@@ -146,7 +152,11 @@ public class DemandApproval {
             demand,
             (int) nextStep,
             str(next.get("deptName")),
-            approverMaps(approvers(str(next.get("id")))));
+            approverMaps(
+                effectiveApprovers(
+                    str(next.get("id")),
+                    str(next.get("deptKey")),
+                    number(demand.get("submitterId")))));
       } else {
         store.update(
             "UPDATE rm_demand SET approval_status=?,approval_step=?,approval_leader_id=?,approval_comment=?,approval_at=CURRENT_TIMESTAMP,revision=revision+1,public_version=public_version+1,update_time=CURRENT_TIMESTAMP WHERE id=?",
@@ -204,19 +214,26 @@ public class DemandApproval {
     if (REJECTED.equals(status)) throw new BaseException("需求审批未通过", 409);
   }
 
-  /** 当前用户是否当前步骤的待审批人。 */
+  /** 当前用户是否当前步骤的待审批人；部门新增主管对在途当前级即时生效。 */
   public boolean canApprove(Map<String, Object> demand, Long userId) {
     if (userId == null
         || !PENDING.equals(str(demand.get("approvalStatus")))
         || demand.get("id") == null) return false;
     Map<String, Object> step =
         store.one(
-            "SELECT id,status FROM rm_demand_approval_step WHERE demand_id=? AND step_no=?",
+            "SELECT id,status,dept_key FROM rm_demand_approval_step WHERE demand_id=? AND step_no=?",
             demand.get("id"),
             number(demand.get("approvalStep")));
+    Long submitter = number(demand.get("submitterId"));
+    if (submitter == null) submitter = submitterOf(str(demand.get("id")));
     return step != null
         && PENDING.equals(str(step.get("status")))
-        && isApprover(str(step.get("id")), userId);
+        && isEffectiveApprover(
+            str(step.get("id")),
+            str(step.get("deptKey")),
+            submitter,
+            userId,
+            str(step.get("status")));
   }
 
   /** 列表批量补充当前级、部门与候选人，避免逐行查询。 */
@@ -256,6 +273,22 @@ public class DemandApproval {
       names
           .computeIfAbsent(str(approver.get("demandId")), k -> new ArrayList<>())
           .add(str(approver.get("userName")));
+    for (Map<String, Object> leader :
+        store.rows(
+            "SELECT s.demand_id,u.name FROM rm_demand_approval_step s "
+                + "JOIN rm_demand_dept_leader l ON l.dept_key=s.dept_key "
+                + "JOIN ac_user u ON u.id=l.user_id AND u.deleted=FALSE "
+                + "JOIN rm_demand d ON d.id=s.demand_id "
+                + "WHERE s.demand_id IN ("
+                + placeholders
+                + ") AND s.status='PENDING' AND l.user_id<>d.submitter_id "
+                + "ORDER BY s.demand_id,u.name,l.user_id",
+            demandIds.toArray())) {
+      List<String> list =
+          names.computeIfAbsent(str(leader.get("demandId")), k -> new ArrayList<>());
+      String name = str(leader.get("name"));
+      if (!list.contains(name)) list.add(name);
+    }
     for (Map.Entry<String, Map<String, Object>> entry : result.entrySet()) {
       entry.getValue().put("approvalStepTotal", totals.getOrDefault(entry.getKey(), 0));
       entry
@@ -283,8 +316,15 @@ public class DemandApproval {
       approvers
           .computeIfAbsent(str(row.get("stepId")), k -> new ArrayList<>())
           .add(body("userId", row.get("userId"), "name", row.get("userName")));
+    Long submitter = submitterOf(demandId);
     for (Map<String, Object> step : steps) {
-      step.put("approvers", approvers.getOrDefault(str(step.get("id")), Collections.emptyList()));
+      step.put(
+          "approvers",
+          PENDING.equals(str(step.get("status")))
+              ? approverMaps(
+                  effectiveApprovers(
+                      str(step.get("id")), str(step.get("deptKey")), submitter))
+              : approvers.getOrDefault(str(step.get("id")), Collections.emptyList()));
       step.put("comment", step.remove("commentText"));
     }
     return steps;
@@ -346,6 +386,47 @@ public class DemandApproval {
             stepId))
       result.add(new Approver(number(row.get("userId")), str(row.get("userName"))));
     return result;
+  }
+
+  /** 当前级有效审批人：提交时固化的候选人 ∪ 步骤部门当前在职主管，排除填报人。 */
+  private List<Approver> effectiveApprovers(String stepId, String deptKey, Long submitter) {
+    Map<Long, Approver> merged = new LinkedHashMap<>();
+    for (Approver approver : approvers(stepId)) merged.putIfAbsent(approver.userId, approver);
+    if (deptKey != null && !deptKey.isEmpty()) {
+      for (Map<String, Object> row :
+          store.rows(
+              "SELECT l.user_id,u.name FROM rm_demand_dept_leader l "
+                  + "JOIN ac_user u ON u.id=l.user_id AND u.deleted=FALSE "
+                  + "WHERE l.dept_key=? ORDER BY l.sort_no,u.name,l.user_id",
+              deptKey)) {
+        Long id = number(row.get("userId"));
+        if (id == null || id.equals(submitter) || merged.containsKey(id)) continue;
+        merged.put(id, new Approver(id, str(row.get("name"))));
+      }
+    }
+    return new ArrayList<>(merged.values());
+  }
+
+  /** 是否为当前级有效审批人；部门主管仅在 PENDING 步骤生效，且排除填报人本人。 */
+  private boolean isEffectiveApprover(
+      String stepId, String deptKey, Long submitter, Long userId, String status) {
+    if (userId == null) return false;
+    if (isApprover(stepId, userId)) return true;
+    if (!PENDING.equals(status) || deptKey == null || deptKey.isEmpty()) return false;
+    if (userId.equals(submitter)) return false;
+    return store.count(
+            "SELECT COUNT(*) FROM rm_demand_dept_leader l "
+                + "JOIN ac_user u ON u.id=l.user_id AND u.deleted=FALSE "
+                + "WHERE l.dept_key=? AND l.user_id=?",
+            deptKey,
+            userId)
+        > 0;
+  }
+
+  private Long submitterOf(String demandId) {
+    if (demandId == null || demandId.isEmpty()) return null;
+    Map<String, Object> row = store.one("SELECT submitter_id FROM rm_demand WHERE id=?", demandId);
+    return row == null ? null : number(row.get("submitterId"));
   }
 
   private boolean isApprover(String stepId, Long userId) {

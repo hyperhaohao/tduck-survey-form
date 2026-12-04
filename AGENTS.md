@@ -29,7 +29,7 @@
 - 收集单可设为“只收集”：不进入正式回复、采纳与公示；需求未读时计入待我处理，打开详情标记已读后移出待办，角标同步减少。详情隐藏全部处理区，仍可查看提交内容；`read` 与删除保留，回复/采纳/分派/追问/发布接口拒绝。
 - 收集单可配置「必填人」与「本轮截止」：轮次模式为「不启用轮次」（内部 `SINGLE`，只使用整单截止时间）或 `PERIODIC`（每天/每周/每月/每季度，到期自动开下一轮）；`roundDay` 正数从周期开始、负数从周期结束倒数，历史空锚点保持原按月/季推进。必填来源统一为成员/部门 ACL 的 `required`（含下级部门）和可选的 `requireMembers` 批量规则，必填成员始终自动补 `can_fill=TRUE`（不限填报范围）。匿名提交允许但不计入必填完成；提醒按单据选择 `NONE`（不提醒）、`DEFAULT`（截止前 1 天与当天）或 `STRONG`（每日），本期站内并按配置推送钉钉。旧 `rm_demand_required` 与 `/required-members` 保留兼容双写。
 - 站内消息中心：`rm_demand_notice` 记录 `PUBLICATION/NEW_DEMAND/REPLY/RESULT/ASSIGN/FOLLOWUP/REQUIRED/APPROVAL/APPROVAL_RESULT` 事件；发布公示按可见范围扇出并排除操作人，回复/结果通知填报者，分派通知经办人，追问通知经办人与管理员，新需求通知单据管理员（提交人是唯一管理员时也通知本人），正文含单据、填报人、部门与时间；`/notices` 提供列表、单条已读与全部已读，`capabilities` 增加 `noticeUnread`。打开需求/公示详情时同步清除对应消息未读；钉钉工作通知/待办见 `doc/瑞玛钉钉推送方案.md`，应用凭证由全局管理员在 `/demand/dingtalk` 配置页维护。
-- 审批方式：`rm_demand_form.approval_mode`（`NONE/DIRECT/HIERARCHY`，默认 `NONE`）；提交时 `DemandApproval` 固化审批链和每级候选人，同级或签，逐级从填报人部门到所有上级并跳过无主管部门；聚合 `PENDING` 保持到最后一层通过，中间级不进入普通待办；任一级驳回终止并通知填报人；整链无主管直接进入处理。审批中/驳回时分派/采纳/回复/追问/公示接口返回 409；开启审批时自动关闭匿名。`requires_leader_approval` 与 `leader_id` 保留兼容双写。
+- 审批方式：`rm_demand_form.approval_mode`（`NONE/DIRECT/HIERARCHY`，默认 `NONE`）；提交时 `DemandApproval` 固化步骤、部门与候选人快照，同级或签，逐级从填报人部门到所有上级并跳过无主管部门；当前级有效审批人=固化候选人 ∪ 该步骤部门当前在职主管（排除填报人），新增主管对在途当前级即时生效、原主管保留；聚合 `PENDING` 保持到最后一层通过，中间级不进入普通待办；任一级驳回终止并通知填报人；整链无主管直接进入处理。审批中/驳回时分派/采纳/回复/追问/公示接口返回 409；开启审批时自动关闭匿名。`requires_leader_approval` 与 `leader_id` 保留兼容双写。
 - 收集单首页可见范围跟随填报与成员权限：`LOGIN` 对所有登录用户可见可填；`SELECTED` 对 `can_fill`、`can_handle`、`can_manage` 任一成员可见，但只有 `can_fill` 能填报；非填报成员卡片显示“查看需求”，进入待我处理或获授权总表。
 - 需求导出：保留清单列；单收集单按题目追加 `填报-<label>` 列、`填报人部门` 和 `其他填报内容`；跨收集单追加 `填报内容` 文本；答案只从当前 scope 行批量读取原答卷，选择类显示 `xxxlabel`，附件带名称和 URL，旧题键进入其他填报内容；公示导出保持审核快照。
 - 公示由全局管理员或该收集单的单据管理员审核后发布快照，公示前必须已有明确采纳结果（采纳/暂缓/不采纳），正式回复为选填，内部备注和草稿不能替代，私有处理进展不自动覆盖已发布内容；“不公示”记录 `publication_skipped` 并移出待办，之后可重新发布。本人数据、内部备注和附件均按实际权限隔离。登录填报者可在详情中追问本人非匿名需求，追问后需求重新进入经办人/单据管理员待办，只有新的正式回复才清除；匿名需求暂不支持在线追问。首页收集单由全局管理员拖动保存全局顺序，所有用户按该顺序看到；新建收集单默认最前，需求收集页不启用拖动。
@@ -117,6 +117,8 @@ mvn -B -pl tduck-api -am package
 - 2026-11-30 经办人经办范围与三页签：新增 `scope=handled`（`d.handler_id=本人` 且 `form_key IN handleForms`，不限状态），列表/汇总/导出复用；`scope=table` 仍仅创建人/单据管理员/全局；`DemandAccess.table` 保留详情与处理。前端待办页取消「待我处理」页签，仅未完结/已完结/全部，默认未完结；经办人三项 `scope=handled`，管理员/全局 `scope=table`；卡片 handled+table 合并。后端 154 项通过（DemandWorkflowTest 114）。已部署 240：JAR `e8d20a23…`、镜像 `sha256:b24f3cd1…`、`index.html` 最终 `aebaf67b…`（首次 `ab2b7c19…`，静态修复 `handled-fix-static-20261130-075856`）；回退标签 `ruima/survey-test:pre-20261130-075318`，备份/报告 `handled-tabs-20261130-075318`；全局三页签/接口/导出通过；尚未推送，237 未更新。
 - 尚未完成整栈异机恢复、异机备份、多人并发压测及业务试点完整验收；不能据此宣称已正式投产。
 
+- 2026-12-04 主管调整对在途审批生效：`DemandApproval` 新增有效审批人合并（固化候选人 ∪ 步骤部门当前在职主管，排除填报人），`DemandScope`/`DemandAccess`/`DemandWorkflow` 同步列表、角标与详情鉴权；`steps` 仅对 `PENDING` 步骤合并展示并通知下一级有效审批人。新增 4 项隔离测试（新增主管可见可审、逐级下一级任务、自审批排除、其他部门隔离），后端 158 项通过；无迁移、无前端变更。
+
 ## 240部署边界
 
 - 测试入口 `http://192.168.1.240:18000`；原15000实例和其他应用保持。应用仅回环18001，MySQL不发布主机端口。
@@ -139,6 +141,7 @@ mvn -B -pl tduck-api -am package
 - 2026-11-26 通知完善、轮次模型、必填 ACL 与钉钉推送已部署 237：迁移 `ruima-demand-migration-20261126-dingtalk-push.sql`、`ruima-demand-migration-20261127-round-model.sql`、`round-backfill`、`required-acl`（定向加列并统一 `rm_demand_required` 排序规则）、`required-backfill` 全部 applied；7 个收集配置由 `NONE` 统一为 `SINGLE`，必填旧表 0 行。JAR `3b7c643d…`，应用镜像 `sha256:dd7f05cf…`，旧镜像 `cc28f767…` 保留为 `ruima/survey:pre-notify-20261126-133852`；静态 158 个文件，`index.html` `1d4af960…`，web `b3ada305…`；15 个页面 200（含 `/demand/messages`、`/demand/dingtalk`），DingTalk status 200 且 `enabled=false/configured=false`；备份 `backups/notify-20261126-20261126-133852`，报告 `reports/notify-deployment-20261126-20261126-133852.json`；数据计数 forms 7、demands 4、ACL 15、部门 ACL 1、部门 15、用户 104、用户部门 117 不变；其他容器未重启。钉钉运行时配置已加载，测试连接通过；通讯录同步已支持按姓名唯一匹配（JAR `70c989d9…`、镜像 `4a5adcc5…`、回退标签 `pre-notify-20261126-140911`）：users=100/departments=13/matched=100/pendingConfirm=1/unmatched=0，确认后 confirmed=100；石博文已建档（Casdoor `shibowen`、本地 910116、市场部、Outline 部门-市场部/所有人，初始密码见 HAO 涉密资料）；王浩已绑定本地 910004；推送总开关与 `NEW_DEMAND` 已开，待办创建人未配置。代码未提交、未推送。
 
 - 2026-11-30 列配置、评审修复、三页签与经办范围已部署 237：迁移 `columnConfig` applied（`roundBackfill`/`requiredBackfill` applied，其余 skipped）；JAR `e8d20a23…`、镜像 `64f31adc…`（旧 `4a5adcc5…` 保留为 `ruima/survey:pre-demand-20261130-003249`）、静态 158 个文件、`index.html` `aebaf67b…`、web `51d33459…`；备份 `backups/demand-20261130-20261130-003249`，报告 `reports/demand-deployment-20261130-20261130-003249.json`；15 个页面 200、column-config 200；1024 三页签（未完结默认）/`scope=table`/卡片无错误；后端 154、前端 101/101；其他容器未重启。
+- 2026-11-30 钉钉待办创建人配置：运行时 `runtime/dingtalk.json` 增加 `creatorUserId=910004`、`creatorUnionId`（王浩，映射 CONFIRMED），备份 `runtime/dingtalk.json.bak-20261130-creator`；重启 `app` 后已加载运行时配置，容器 healthy，`/demand/dingtalk` 200；推送表无 `NO_CREATOR` 记录，未发送测试待办。
 
 ## 交付与接续
 
