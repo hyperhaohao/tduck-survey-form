@@ -205,10 +205,11 @@ public class FormDataImportUtils {
      * 处理字段
      * 部分特殊字段存在key/value 两个字段
      *
-     * @param userFormItemEntity
-     * @param value
+     * @param userFormItemEntity 表单项
+     * @param value              单元格或接口传入的原始值
+     * @param rowData            目标 originalData
      */
-    private void handleField(UserFormItemEntity userFormItemEntity, Object value, Map<String, Object> rowData) {
+    public void handleField(UserFormItemEntity userFormItemEntity, Object value, Map<String, Object> rowData) {
         String strVal = null != value ? value.toString() : "";
         if (FormDataUtils.specialFields.contains(userFormItemEntity.getType())) {
             // 不存在值时，设置默认值为null

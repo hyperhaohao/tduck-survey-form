@@ -470,6 +470,9 @@ public class DemandWorkflow {
       d.remove("submittedBy");
       d.remove("handlerId");
       d.remove("dataId");
+    } else {
+      Long submittedBy = number(d.get("submittedBy"));
+      d.put("submittedByName", submittedBy == null ? null : access.name(submittedBy));
     }
     Map<String, Object> original = new LinkedHashMap<>(store.json(raw.get("originalData")));
     original.remove("demandDept");

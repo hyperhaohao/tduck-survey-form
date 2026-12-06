@@ -51,37 +51,23 @@ public class DemandSubmission {
     if (access.form(entity.getFormKey()) == null) return;
     boolean anonymous = Boolean.TRUE.equals(entity.getDemandAnonymous());
     String queryCode = anonymous ? token() : null;
-    String demandId = id();
-    String requestNo =
-        "REQ-"
-            + LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
-            + "-"
-            + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-    String title = "需求反馈";
-    if (entity.getOriginalData() != null)
-      for (Object v : entity.getOriginalData().values()) {
-        if (v instanceof String && !v.toString().trim().isEmpty()) {
-          title = v.toString().trim();
-          break;
-        }
-      }
-    if (title.length() > 200) title = title.substring(0, 200);
+    String title = extractTitle(entity.getOriginalData());
     List<String> departments = formFields.snapshot(userId, anonymous);
     String departmentJson = JSONUtil.toJsonStr(departments);
     String submitterName = anonymous ? "匿名" : access.name(userId);
-    store.update(
-        "INSERT INTO rm_demand(id,data_id,form_key,request_no,title,submitter_id,submitter_name,anonymous,submitted_by,query_hash,department) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        demandId,
-        String.valueOf(entity.getId()),
-        entity.getFormKey(),
-        requestNo,
-        title,
-        anonymous ? null : userId,
-        submitterName,
-        anonymous,
-        backend ? userId : null,
-        queryCode == null ? null : hash(queryCode),
-        departmentJson);
+    Map<String, Object> inserted =
+        insertDemand(
+            entity.getFormKey(),
+            String.valueOf(entity.getId()),
+            anonymous ? null : userId,
+            submitterName,
+            anonymous,
+            backend ? userId : null,
+            queryCode == null ? null : hash(queryCode),
+            departmentJson,
+            title);
+    String demandId = str(inserted.get("id"));
+    String requestNo = str(inserted.get("requestNo"));
     Map<String, Object> notice = new LinkedHashMap<>();
     notice.put("id", demandId);
     notice.put("formKey", entity.getFormKey());
@@ -119,5 +105,63 @@ public class DemandSubmission {
               : DemandApproval.NONE;
     receipt.put("approvalMode", approvalMode);
     result.put("demandReceipt", receipt);
+  }
+
+  /**
+   * 写入需求处理索引；提交与管理员录入共用，调用方负责事务、权限与身份校验。
+   *
+   * @return id 与 requestNo
+   */
+  public Map<String, Object> insertDemand(
+      String formKey,
+      String dataId,
+      Long submitterId,
+      String submitterName,
+      boolean anonymous,
+      Long submittedBy,
+      String queryHash,
+      String departmentJson,
+      String title) {
+    String demandId = id();
+    String requestNo =
+        "REQ-"
+            + LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
+            + "-"
+            + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
+    store.update(
+        "INSERT INTO rm_demand(id,data_id,form_key,request_no,title,submitter_id,submitter_name,anonymous,submitted_by,query_hash,department) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        demandId,
+        dataId,
+        formKey,
+        requestNo,
+        title,
+        anonymous ? null : submitterId,
+        submitterName,
+        anonymous,
+        submittedBy,
+        queryHash,
+        departmentJson);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("id", demandId);
+    result.put("requestNo", requestNo);
+    return result;
+  }
+
+  /** 原提交与管理员录入共用的标题兜底：取第一个非空字符串。 */
+  public static String extractTitle(Map<String, Object> originalData) {
+    String title = "需求反馈";
+    if (originalData != null)
+      for (Object value : originalData.values()) {
+        if (value instanceof String && !value.toString().trim().isEmpty()) {
+          title = value.toString().trim();
+          break;
+        }
+      }
+    if (title.length() > 200) title = title.substring(0, 200);
+    return title;
+  }
+
+  private static String str(Object value) {
+    return value == null ? "" : value.toString();
   }
 }

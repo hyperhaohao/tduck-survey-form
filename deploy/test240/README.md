@@ -2,7 +2,7 @@
 
 **瑞玛需求征集已在 http://192.168.1.240:18000 部署，沿用原填鸭界面风格，默认登录填写、可选匿名。** 本目录保留无凭据部署模板；实际配置由服务器受限运行目录维护，不复制到仓库。
 
-**2026-11-26 240 已升级到当前版本（多主管、逐级审批、消息中心导航、钉钉推送代码）。240 现在是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
+**2026-12-04 240 已升级到附件版（审批驳回、附件缩略图/下载/预览、导出附件列），与 237 同版本：JAR `dc63f924…`、镜像 `sha256:326d00de…`、静态 157 个文件、`index.html` `e894cf6b…`；后端 164 项、前端全量 e2e 115 项通过，详见第 25、27 节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
 
 ## 一、运行配置
 
@@ -267,7 +267,7 @@ sudo nginx -t
 - 构建：后端 160 项（DemandWorkflowTest 120）通过；JAR SHA256 `55086c04dcc4b1371d4b2fd53f489abc386d0b85acf788526d03daeda92c7ddb`。前端生产构建通过，全量 e2e 114 项通过；静态 157 个文件，`index.html` SHA256 `cee9151f2b6341c661c44f43a27c37967ce45cb925533ba9f12d2c278e0fd36b`，web 包 `a81d2297…`。
 - 部署：应用镜像 `cab49832…` → `sha256:ab0134b4135f9f49b5f6f1ff4f1e2126320a0dfeffa5765bc7d264d6e6024739`，旧镜像保留为 `ruima/survey-test:pre-attachment-guard-20261204-183550`；无数据库迁移；静态先资源后 `index.html`，逐文件 SHA256 校验通过；备份/报告 `attachment-guard-20261204-183550`。
 - 验证：13 个页面 200；`capabilities`、后台收集单、审批范围、通知接口正常；真实浏览器在 `EpA5AG0f` 上传合成小图，请求携带 `token`、返回 200，合成文件已按精确路径删除；调用 `/user/form/data/create` 提交 `upload_files: [{name: "SYN-ATTACH-GUARD.jpg"}]` 返回 `code=409`，`fm_user_form_data` 8→8、无残留；需求 12、收集配置 2、用户 5、原表单 6 前后一致。
-- 回退：从 `backups/attachment-guard-20261204-183550` 恢复静态，切回 `ruima/survey-test:pre-attachment-guard-20261204-183550` 并重启 app；无数据库变更。237 未重新部署；代码未提交、未推送。
+- 回退：从 `backups/attachment-guard-20261204-183550` 恢复静态，切回 `ruima/survey-test:pre-attachment-guard-20261204-183550` 并重启 app；无数据库变更。237 未重新部署；代码已本地提交（后端 `fad063d`、前端 `43806a5`），未推送。
 
 ## 二十六、2026-12-04 240 登录入口修复
 
@@ -276,7 +276,7 @@ sudo nginx -t
 - 变更：仅将 240 的 `authorization-endpoint` 改为 `http://jnrmdq.cn:9999/login/oauth/authorize`；备份 `secrets/application-test.yml.bak-oidc-20261204`（root 0600），报告 `reports/oidc-entry-20261204.json`；重启 app 后 `healthy`。未改代码、未改 237。
 - 验证：`/auth/oidc/start` 返回 origin `http://jnrmdq.cn:9999`，`redirect_uri` 仍为 `http://192.168.1.240:18000/auth/oidc/callback`；真实浏览器点击登录进入 Casdoor 登录表单（标题 `Ruima Electric`，用户名/密码/Sign In），页面错误为 0；13 个页面 200。
 - 未在自动化中填写账号密码，完整登录仍由用户使用本人账号验证。
-- 回退：恢复上述备份文件并重启 app；237 不受影响；代码未提交、未推送。
+- 回退：恢复上述备份文件并重启 app；本次仅改 240 配置，无代码变更，237 不受影响。
 
 ## 二十七、2026-12-04 附件缩略图、点击下载与导出附件列
 
@@ -285,4 +285,55 @@ sudo nginx -t
 - 构建：后端 164 项（DemandWorkflowTest 121、DemandRateLimitTest 3）通过；JAR SHA256 `dc63f924c4c197c3af0662dfd64dcc2270b16f24003917e1167ef10e0db373a8`。前端生产构建通过，全量 e2e 115 项通过；静态 157 个文件，`index.html` SHA256 `e894cf6b5513ab0adc32b205e058256fae38bcbcc587b79b16e5f753b2d85f42`。
 - 部署：应用镜像 `sha256:ab0134b4…` → `sha256:326d00de88719902e51771b9ab96561b50f40d9380af224e1b88a035bcce7544`，旧镜像保留 `ruima/survey-test:pre-attachment-ui-20261204-212242`；无数据库迁移；备份/报告 `attachment-ui-20261204-212242`；静态首版 `5a17a108…` 的缩略图仅接受 `image/*`，与授权下载返回的 `application/octet-stream` 不符；修正后仅重发静态，最终 `index.html` `e894cf6b…`，备份/报告 `static-attachment-ui-fix-20261204-220444`，应用未重启。补充验证报告 `reports/attachment-ui-verify-20261204.json`。
 - 验证：13 个页面 200；维护账户登录后对 `REQ-20261204-1D2923FB` 的两个附件分别下载返回 200（各 2,413,550 字节）；真实浏览器打开该需求详情，两处附件均渲染缩略图，点击文件名触发下载，点「预览」打开大图弹窗，页面错误为 0；导出 xlsx 含「附件」表头、`.png` 文件名与 `/u/` 地址；直接访问 18001 连续 121 次附件请求返回业务码 429，换 `X-Real-IP` 后返回 403（未被同一桶限流）；线上 bundle `chunk-7c47d2ad.91ebf113.js` 含 `attachment-thumb`。需求 14、收集配置 2、用户 5、原表单 6 前后一致。
-- 回退：从 `backups/attachment-ui-20261204-212242` 恢复静态，切回 `ruima/survey-test:pre-attachment-ui-20261204-212242` 并重启 app；无数据库变更。237 未重新部署；代码未提交、未推送。
+- 回退：从 `backups/attachment-ui-20261204-212242` 恢复静态，切回 `ruima/survey-test:pre-attachment-ui-20261204-212242` 并重启 app；无数据库变更。237 未重新部署；代码已本地提交（后端 `fad063d`、前端 `43806a5`），未推送。
+
+## 二十八、2026-12-05 单据管理员录入与批量导入
+
+- 功能：单据管理员（全局管理员或本单 `can_manage`）可在「待我处理」或「需求总表」下钻页单条录入、下载模板或粘贴表格批量导入；导入前逐项预览、编辑、删除，确认后前端按行调用单条接口。录入仍写原答卷 `fm_user_form_data` 再生成 `rm_demand`，跳过部门主管审批（`approval_status/approval_mode=NONE`），`submitted_by` 记录录入人并写 `AUDIT` 时间线；填报人非录入人时仅给填报人发一条站内 `NEW_DEMAND`。详情标签改为“管理员录入”并显示录入人。
+- 本次无数据库结构变更，未执行迁移；仅重建 `ruima-survey-test-app-1`，数据库、Nginx 配置及其它容器未改动。
+- 构建校验：最终 JAR SHA256 `29830a54500503e81f770f080a5e1e48a84d276762d1b5f61b7cfa899f65b5c3`；前端 160 个静态文件，`index.html` SHA256 `af9942b8a1194ad58811d7f3945a53195678066a928d281e5de48976851fad01`（首次录入版 `15621876…`，附件版 `e894cf6b…`）；先资源后入口，逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:326d00de…` → `sha256:976c0df9…` → 最终 `sha256:fe8ff4e66fb72d5cfb0d262e24b24d47322a24f6d023204c6d9df9a7fbff9c39`；旧镜像保留 `ruima/survey-test:pre-entry-20261205-103231`；最终备份/报告 `entry-20261205-103231`；13 个页面 200，容器 healthy。
+- 补充修复：首次录入版（`entry-20261205-102332`）的填报人搜索复用了后台 `/admin/users`，纯 `can_manage` 管理员会被 403 拦截；最终版新增 `GET /demand-api/forms/{key}/entry/users`，按 `requireManage` 校验后直接查询在职用户，前端单条与批量浮窗改用该接口。二次部署仅重建 app 并替换静态，无迁移。
+- 基础冒烟：维护账号登录、`capabilities`（全局/管理 true）、后台收集单、审批范围、通知接口正常；`GET /demand-api/forms/Dzd7Wxjt/entry/schema` 返回 200，4 题、2 题可录入；`GET .../entry/users` 返回 5 名在职用户并包含维护账号。
+- 合成验收（`reports/entry-verify-20261205-104229.json`）：本人录入 `168fc648…`，`submitter_id=submitted_by=1`、`approval_status/mode=NONE`，原答卷存在；代录 910005 `dab05625…`，填报人/录入人正确且生成 1 条 `NEW_DEMAND` 站内通知；3 行预览为 2 有效 1 无效（第 3 行填报人不存在且必填缺失）；对本人录入需求完成正式回复、采纳/待实施、自动公示，详情返回 `ACCEPTED/PLANNED` 且公示存在。该收集单无授权经办人，分派未在线上执行，由 `DemandWorkflowTest` 覆盖。
+- 清理：按精确需求 ID 删除 2 条合成需求及其 2 份原答卷、5 条消息、7 条站内通知、1 条公示、3 条推送 outbox，`rm_demand` 与 `fm_user_form_data` 剩余 0；需求/收集配置/用户/原表单计数保持 14/2/5/6。推送 outbox 在创建后数秒内随合成需求清理，未观察到失败或重试记录；如已派发只涉及合成填报人/维护管理员。
+- 237 本次未改动：不更新代码、不更新静态、不重启，是否迁移由用户另行决定。
+- 部署来源为本地未提交工作区（后端、前端均有本次修改）；尚未推送 GitHub。
+
+## 二十九、2026-12-05 录入浮窗附件上传与模板下拉
+
+- 功能：录入浮窗的附件（`UPLOAD`）与图片（`IMAGE_UPLOAD`）题改为真实上传控件，复用 `POST /form/file/upload/{formKey}` 与登录令牌，上传值以 `[{name,url}]` 写回原答卷；服务端用 `OssStorageFactory.isAllowedStorageUrl` 校验地址。批量模式（请求体 `batch=true`）必填附件为空只记提示，单条录入严格报错；`entry/schema` 新增 `batchSupported`，模板与列映射不含附件列，批量逐行编辑仍可上传。
+- 模板：改用 `XSSFWorkbook`，单选、下拉列与整分评分列写入数据验证下拉（短选项显式列表，超长或含逗号用隐藏“选项”表），仅作填写辅助，不阻止手输或粘贴。
+- 本次无数据库结构变更，未执行迁移；仅重建 `ruima-survey-test-app-1`，数据库、Nginx 配置及其它容器未改动。
+- 构建校验：JAR SHA256 `a349456f6451982372bb4cc4a822ddcc222f04b984ffc395cd68c1e4f4edea8f`；前端 160 个静态文件（web SHA256 `a254b700…`），`index.html` SHA256 `236bc20b8c700e272b3e51a67a549fbab921616fe6876bdd387c1f8488123bb3`（上一版 `af9942b8…`）；先资源后入口，逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:fe8ff4e6…` → `sha256:0193c231ba0e2892239ba8f47164fb99601bccbb89797fbc88f92b63659e103a`；旧镜像保留 `ruima/survey-test:pre-entry-20261205-114610`；备份/报告 `entry-20261205-114610`；13 个页面 200，容器 healthy，数据计数 demands 14、forms 2、users 5、fm_forms 6 前后一致；`Dzd7Wxjt` entry schema 4 题全部可录入（4 个 supported，两个附件题 `batchSupported=false`）。
+- 合成验收（`reports/entry-verify-20261205-115010.json`）：本人录入时两个附件题各上传同一合成文件后创建成功，`fm_user_form_data.original_data` 含上传地址；代录 910005 生成 1 条 `NEW_DEMAND`；3 行预览 2 有效 1 无效；模板解压 `xl/worksheets/sheet1.xml` 含 `dataValidation`；正式回复、采纳/待实施、自动公示通过。该收集单无授权经办人，分派由后端测试覆盖。
+- 清理：按精确需求 ID 删除 2 条合成需求及其 2 份原答卷、5 条消息、7 条站内通知、1 条公示、3 条推送 outbox，`rm_demand` 与 `fm_user_form_data` 剩余 0；上传的合成文件按 URL 相对路径删除，上传目录中 `SYN-ENTRY`/`DIAG-` 标记文件剩余 0；需求/收集配置/用户/原表单计数保持 14/2/5/6。
+- 测试：后端 179 项（DemandWorkflowTest 136，新增 6 项）；前端全量 e2e 119 项，首次全量 118 通过、1 项既有列宽断言实测 389.25px 超过 380px 上限，单独复跑通过。
+- 237 本次未改动：不更新代码、不更新静态、不重启，是否迁移由用户另行决定。
+- 部署来源为本地未提交工作区；尚未推送 GitHub。
+
+## 三十、2026-12-05 多选补全与批量行编辑修复
+
+- 功能：录入浮窗的 `CHECKBOX` 改为复选组（与原表单一致），选择多个选项后以选项值数组保存；批量模板的多选列加入数据验证下拉和“多选可填多个”输入提示（下拉只能选一个，其余选项用英文逗号补充），说明页改为“可多选，多个用英文逗号分隔”。批量预览行「编辑」时把“设备,安全”这类字符串答案映射回选项值，修复保存后多选答案被清空、必填多选行无法导入；选项无法解析的选择题与 `entry/schema` 一致按不支持处理（只记提示、跳过必填），模板不再生成该列；多选字符串先整串匹配选项，兼容选项文字自身含逗号、顿号。
+- 本次无数据库结构变更，未执行迁移；仅重建 `ruima-survey-test-app-1`，数据库、Nginx 配置及其它容器未改动。
+- 构建校验：JAR SHA256 `bfcbf794f84d9c84943e42e6704f41ac4ed3e700a844d31770dd83491fc071b0`；前端 160 个静态文件（web SHA256 `217458d04a20049903bda585f66e339932ff869698e323a72592af8511a7fc78`），`index.html` SHA256 `9747c9ad76be8b8895e8c5d13b7ae70ca2fb7dc9ce51609d44876f94f4efee07`（上一版 `236bc20b…`）；先资源后入口，逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:0193c231…` → `sha256:5d83176806a7079ba8f793189c8e5104b0b1fcb132d190d2b71673965ee88e01`；旧镜像保留 `ruima/survey-test:pre-entry-20261205-174642`；备份/报告 `entry-20261205-174642`；13 个页面 200，容器 healthy，数据计数 demands 14、forms 2、users 5、fm_forms 6 前后一致；`Dzd7Wxjt` entry schema 5 题全部可录入。
+- 真实浏览器验收（`reports` 同名目录，本地结果 `.tools/verify-multiselect-240.json`）：录入浮窗渲染复选组并勾选男、女后保存成功（2 个选项均选中）；批量粘贴 1 行（含两个单选与多选“男,女”）预览有效，点「编辑」后弹窗保持男、女均已选，保存并确认导入后请求体为 `checkbox1796461206676:["1","2"]` 且 `batch=true`；两个合成需求的 `fm_user_form_data.original_data` 均为 `["1","2"]`，label 为 `["男","女"]`。模板下载解压 `xl/worksheets/sheet1.xml`，多选列 `D2:D202` 含 `showDropDown="false"`、`promptTitle="多选可填多个"` 与逗号提示。
+- 清理：删除 3 条合成需求（首轮录入、次轮录入与批量导入）及其原答卷、消息、站内通知、公示与推送 outbox，按 URL 删除 4 个合成上传文件；`rm_demand` 剩余 14，`SYN-MULTI-` 标题剩余 0，上传目录标记文件剩余 0。
+- 测试：后端 181 项（DemandWorkflowTest 138，新增 2 项覆盖无选项必填多选不阻断、含分隔符选项整串匹配）；前端全量 e2e 121 项通过（新增录入复选组多选、批量行编辑保留多选 2 项）。
+- 237 本次未改动：不更新代码、不更新静态、不重启，是否迁移由用户另行决定。
+- 部署来源为本地未提交工作区；尚未推送 GitHub。
+
+## 三十一、2026-12-05 核对预览必填校验与操作列对齐
+
+- 功能：核对预览执行必填校验。缺少必填项（含必填附件）的行显示橙色“待补充”，复选框禁用、不计入“确认导入”，展开可见“请填写/请上传”原因；其他有效行仍可导入。修复批量预览的多选回显（CHECKBOX 与多选 IMAGE_SELECT 的字符串答案映射为选项值）、操作列按钮与文本垂直对齐、列映射重建导致已导入/已删除/重复行状态丢失、判重键字符串与数组不一致、保存失败先改行值、预览请求竞态。
+- 后端：`DemandEntryValues.build` 取消批量附件放行，必填附件为空一律报错，并新增 `missing` 列表；`blank()` 递归识别空集合/空数组，`[""]`、`[null]` 不再绕过必填；`DemandEntry.preview` 返回 `missing`，`create` 始终严格；不支持录入的复杂题型仍只提示。测试 184 项（DemandWorkflowTest 141，新增 3 项覆盖空集合必填、必填多选/图片上传、IMAGE_SELECT 多选落库）。
+- 本次无数据库结构变更，未执行迁移；仅重建 `ruima-survey-test-app-1`，数据库、Nginx 配置及其它容器未改动。
+- 构建校验：JAR SHA256 `f36c000a66b00d7904e70bdb07e4ea05b044d817aafb9fc804868ceefc5ef4cf`；前端 160 个静态文件（web SHA256 `7ebb6b6f38b689c98ca45064aa62ce10027211e8257f964bdff5e82dc9b66532`），`index.html` SHA256 `aad49fd65af4dbb835e98561993de29bf2479f850c42b3787ff8da3a8987aea8`（上一版 `9747c9ad…`）；先资源后入口，逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:5d831768…` → `sha256:f564aeff32919139ae2cdaf154aa908844e6e4f724ea927136e9f5395d401a32`；旧镜像保留 `ruima/survey-test:pre-entry-20261205-232253`；备份/报告 `entry-20261205-232253`；13 个页面 200，容器 healthy，数据计数 demands 15、forms 2、users 5、fm_forms 6 前后一致；`Dzd7Wxjt` entry schema 5 题全部可录入。
+- 真实浏览器验收（本地结果 `.tools/verify-preview-240.json`，截图 `.tools/verify-preview-240-missing.png`、`.tools/verify-preview-240-ready.png`）：粘贴 2 行，均因缺必填附件显示“2 行待补充”，复选框禁用、确认导入禁用；第 1 行还缺必填单选，展开显示“请填写：总体而言…”与两条“请上传”。第 2 行点“编辑”后多选“男、女”2 项保持选中，上传图片/文件后变“待导入”，确认导入 1 条；请求体 `checkbox…:["1","2"]` 与两个附件 URL 正确，`original_data` 同值且 label 为男女。操作列按钮 `line-height 23px`、`padding 0`，与标题单元格中心差 0.25px。
+- 清理：按 ID 删除验收创建的合成需求及其原答卷、消息、通知、公示、推送和 2 个上传文件；重跑的合成数据同样按 ID 清理；清理后 demands 15，`SYN-PREVIEW-` 标记文件 0。
+- 测试：后端 184 项；前端全量 e2e 125 项通过（新增待补充补全、图片多选回显、重复行、删除行映射 4 项）。
+- 237 本次未改动：不更新代码、不更新静态、不重启，是否迁移由用户另行决定。
+- 部署来源为本地未提交工作区；尚未推送 GitHub。

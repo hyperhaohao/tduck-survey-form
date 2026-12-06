@@ -11,13 +11,17 @@ import com.tduck.cloud.api.web.controller.UserFormController;
 import com.tduck.cloud.common.exception.BaseException;
 import com.tduck.cloud.form.entity.UserFormDataEntity;
 import com.tduck.cloud.form.entity.UserFormItemEntity;
+import com.tduck.cloud.form.entity.enums.FormItemTypeEnum;
+import com.tduck.cloud.form.service.UserFormDataService;
 import com.tduck.cloud.form.service.UserFormItemService;
+import com.tduck.cloud.form.util.FormDataImportUtils;
 import com.tduck.cloud.form.vo.FormFieldVO;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.*;
 import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.*;
@@ -45,6 +49,8 @@ class DemandWorkflowTest {
   DemandNotices notices;
   DemandApproval approval;
   DemandReminderJob reminders;
+  DemandEntry entry;
+  UserFormDataService dataService;
   DemandProperties properties;
   DemandPermissions permissions;
   UserService users;
@@ -117,7 +123,27 @@ class DemandWorkflowTest {
     DemandColumnConfig columnConfig = new DemandColumnConfig(formFields);
     UserFormItemService formItems = mock(UserFormItemService.class);
     when(formItems.listFormFields(anyString())).thenReturn(Collections.emptyList());
+    when(formItems.list(any())).thenReturn(entryItems());
     this.fields = formItems;
+    dataService = mock(UserFormDataService.class);
+    java.util.concurrent.atomic.AtomicLong dataIds =
+        new java.util.concurrent.atomic.AtomicLong(9000);
+    when(dataService.saveFormResult(any(UserFormDataEntity.class)))
+        .thenAnswer(
+            invocation -> {
+              UserFormDataEntity entity = invocation.getArgument(0);
+              long dataId = dataIds.incrementAndGet();
+              entity.setId(dataId);
+              jdbc.update(
+                  "INSERT INTO fm_user_form_data(id,form_key,original_data) VALUES(?,?,?)",
+                  dataId,
+                  entity.getFormKey(),
+                  new ObjectMapper().writeValueAsString(entity.getOriginalData()));
+              Map<String, Object> result = new LinkedHashMap<>();
+              result.put("id", dataId);
+              return result;
+            });
+    FormDataImportUtils importUtils = new FormDataImportUtils(formItems, dataService);
     forms =
         new DemandForms(
             store,
@@ -134,6 +160,16 @@ class DemandWorkflowTest {
         new DemandWorkflow(store, access, formItems, formFields, notices, approval, columnConfig);
     export = new DemandExport(workflow, formFields);
     submission = new DemandSubmission(store, access, formFields, notices, approval, push);
+    entry =
+        new DemandEntry(
+            store,
+            access,
+            submission,
+            new DemandEntryValues(importUtils),
+            formFields,
+            formItems,
+            dataService,
+            notices);
     reminders = new DemandReminderJob(properties, store, rounds, required, notices);
     tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
   }
@@ -142,6 +178,69 @@ class DemandWorkflowTest {
     Map<String, Object> m = new LinkedHashMap<>();
     for (int i = 0; i < pairs.length; i += 2) m.put(pairs[i].toString(), pairs[i + 1]);
     return m;
+  }
+
+  private List<UserFormItemEntity> entryItems() {
+    List<Map<String, Object>> options = new ArrayList<>();
+    options.add(body("label", "设备", "value", "1"));
+    options.add(body("label", "安全", "value", "2"));
+    Map<String, Object> config = new LinkedHashMap<>();
+    config.put("optionsType", "0");
+    config.put("options", options);
+    Map<String, Object> scheme = new LinkedHashMap<>();
+    scheme.put("config", config);
+    return new ArrayList<>(
+        Arrays.asList(
+            entryItem("f1", "需求标题", FormItemTypeEnum.INPUT, true, 1L, null),
+            entryItem("f2", "需求内容", FormItemTypeEnum.TEXTAREA, true, 2L, null),
+            entryItem("f3", "类别", FormItemTypeEnum.RADIO, false, 3L, scheme)));
+  }
+
+  /** 含附件与图片题的夹具，单独使用，避免影响共享 entryItems 的字段数量断言。 */
+  private List<UserFormItemEntity> uploadItems() {
+    List<Map<String, Object>> options = new ArrayList<>();
+    options.add(body("label", "设备", "value", "1"));
+    options.add(body("label", "安全", "value", "2"));
+    Map<String, Object> config = new LinkedHashMap<>();
+    config.put("optionsType", "0");
+    config.put("options", options);
+    Map<String, Object> scheme = new LinkedHashMap<>();
+    scheme.put("config", config);
+    Map<String, Object> uploadScheme = new LinkedHashMap<>();
+    uploadScheme.put("limit", 2);
+    uploadScheme.put("accept", new ArrayList<>());
+    uploadScheme.put("config", body("fileSize", 10, "sizeUnit", "MB", "buttonText", "点击上传"));
+    Map<String, Object> imageScheme = new LinkedHashMap<>();
+    imageScheme.put("limit", 1);
+    imageScheme.put("accept", "image/*");
+    imageScheme.put("config", body("fileSize", 5, "sizeUnit", "MB"));
+    return new ArrayList<>(
+        Arrays.asList(
+            entryItem("f1", "需求标题", FormItemTypeEnum.INPUT, true, 1L, null),
+            entryItem("f2", "需求内容", FormItemTypeEnum.TEXTAREA, true, 2L, null),
+            entryItem("f3", "类别", FormItemTypeEnum.RADIO, false, 3L, scheme),
+            entryItem("f4", "多选类别", FormItemTypeEnum.CHECKBOX, false, 4L, scheme),
+            entryItem("f5", "附件", FormItemTypeEnum.UPLOAD, true, 5L, uploadScheme),
+            entryItem("f6", "现场图片", FormItemTypeEnum.IMAGE_UPLOAD, false, 6L, imageScheme)));
+  }
+
+  private UserFormItemEntity entryItem(
+      String id,
+      String label,
+      FormItemTypeEnum type,
+      boolean required,
+      Long sort,
+      Map<String, Object> scheme) {    UserFormItemEntity item = new UserFormItemEntity();
+    item.setFormKey("A");
+    item.setFormItemId(id);
+    item.setLabel(label);
+    item.setType(type);
+    item.setRequired(required);
+    item.setSort(sort);
+    item.setDisplayType(false);
+    item.setHideType(false);
+    item.setScheme(scheme);
+    return item;
   }
 
   private void grant(long userId, String... capabilities) {
@@ -2997,8 +3096,466 @@ class DemandWorkflowTest {
         sortNo);
   }
 
+  @Test
+  void entryByManagerCreatesAndProcessesDemand() {
+    Map<String, Object> created =
+        entry.create(
+            "A",
+            body(
+                "submitterId", 50,
+                "values", body("f1", "加装照明", "f2", "车间照明不足", "f3", "安全")),
+            50L);
+    String id = str(created.get("id"));
+    Map<String, Object> row = store.one("SELECT * FROM rm_demand WHERE id=?", id);
+    assertEquals("50", str(row.get("submitterId")));
+    assertEquals("人员50", str(row.get("submitterName")));
+    assertEquals("50", str(row.get("submittedBy")));
+    assertEquals("NONE", str(row.get("approvalStatus")));
+    assertEquals("加装照明", str(row.get("title")));
+    assertNotNull(row.get("dataId"));
+    Map<String, Object> detail = workflow.detail(id, 50L, null);
+    assertEquals(Boolean.TRUE, detail.get("canHandle"));
+    assertEquals(Boolean.TRUE, detail.get("canAssign"));
+    assertEquals(Boolean.TRUE, detail.get("canPublish"));
+    assertEquals("人员50", detail.get("submittedByName"));
+    workflow.assign(id, 30L, revision(id), 50L);
+    workflow.outcome(
+        id,
+        body(
+            "revision", revision(id),
+            "decision", "ACCEPTED",
+            "progress", "PLANNED",
+            "reason", "已同意",
+            "completion", ""),
+        50L);
+    workflow.reply(id, "REPLY", "已安排实施", 50L);
+    workflow.autoPublish(id, revision(id), 50L);
+    assertTrue(
+        flag(
+            store
+                .one("SELECT published FROM rm_demand_publication WHERE demand_id=?", id)
+                .get("published")));
+  }
+
+  @Test
+  void entryRequiresManage() {
+    BaseException error =
+        assertThrows(
+            BaseException.class,
+            () ->
+                entry.create(
+                    "A", body("values", body("f1", "标题", "f2", "内容")), 30L));
+    assertEquals(403, error.getCode());
+  }
+
+  @Test
+  void entrySearchesActiveUsersForManager() {
+    List<Map<String, Object>> users = entry.users("A", "人员5", 50L);
+    assertTrue(users.stream().anyMatch(user -> "50".equals(str(user.get("id")))));
+    BaseException error =
+        assertThrows(BaseException.class, () -> entry.users("A", "", 30L));
+    assertEquals(403, error.getCode());
+  }
+
+  @Test
+  void entryForAnotherSubmitterNotifiesOnlySubmitter() {
+    Map<String, Object> created =
+        entry.create(
+            "A",
+            body(
+                "submitterId", 10,
+                "values", body("f1", "加装照明", "f2", "车间照明不足")),
+            50L);
+    String id = str(created.get("id"));
+    Map<String, Object> row = store.one("SELECT * FROM rm_demand WHERE id=?", id);
+    assertEquals("10", str(row.get("submitterId")));
+    assertEquals("人员10", str(row.get("submitterName")));
+    assertEquals("50", str(row.get("submittedBy")));
+    Map<String, Object> detail = workflow.detail(id, 50L, null);
+    assertEquals("人员50", str(detail.get("submittedByName")));
+    assertEquals("人员10", str(detail.get("submitterName")));
+    Map<String, Object> notice =
+        store.one(
+            "SELECT title FROM rm_demand_notice WHERE user_id=? AND kind=? AND demand_id=?",
+            10L,
+            DemandNotices.NEW_DEMAND,
+            id);
+    assertNotNull(notice);
+    assertEquals("管理员已为你录入需求", str(notice.get("title")));
+    assertEquals(0L, countNotice(50L, DemandNotices.NEW_DEMAND));
+  }
+
+  @Test
+  void entrySkipsLeaderApproval() {
+    configureApprovalMode(DemandApproval.DIRECT);
+    Map<String, Object> created =
+        entry.create(
+            "A",
+            body("values", body("f1", "加装照明", "f2", "车间照明不足")),
+            50L);
+    String id = str(created.get("id"));
+    Map<String, Object> row = store.one("SELECT * FROM rm_demand WHERE id=?", id);
+    assertEquals("NONE", str(row.get("approvalStatus")));
+    assertEquals(Boolean.TRUE, workflow.detail(id, 50L, null).get("canHandle"));
+  }
+
+  @Test
+  void entryPreviewMapsOptionsAndReportsErrors() {
+    Map<String, Object> result =
+        entry.preview(
+            "A",
+            body(
+                "rows",
+                Arrays.asList(
+                    body(
+                        "submitter",
+                        "人员10",
+                        "values",
+                        body("f1", "加装照明", "f2", "车间照明不足", "f3", "安全")),
+                    body(
+                        "submitter",
+                        "不存在",
+                        "values",
+                        body("f1", "标题", "f2", "内容")),
+                    body(
+                        "submitter",
+                        "人员10",
+                        "values",
+                        body("f1", "", "f2", "内容", "f3", "未知")))),
+            50L);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+    assertEquals(3, rows.size());
+    assertEquals(Boolean.TRUE, rows.get(0).get("valid"));
+    assertTrue(String.valueOf(rows.get(0).get("display")).contains("安全"));
+    assertEquals(Boolean.FALSE, rows.get(1).get("valid"));
+    assertEquals(Boolean.FALSE, rows.get(2).get("valid"));
+    assertTrue(str(rows.get(2).get("missing")).contains("需求标题"));
+  }
+
+  @Test
+  void entryTemplateHasSubmitterAndFields() throws Exception {
+    DemandEntry.TemplateFile file = entry.template("A", 50L);
+    assertTrue(file.bytes.length > 0);
+    XSSFWorkbook book =
+        new XSSFWorkbook(new java.io.ByteArrayInputStream(file.bytes));
+    assertEquals(2, book.getNumberOfSheets());
+    assertEquals("填报人", book.getSheetAt(0).getRow(0).getCell(0).getStringCellValue());
+    assertEquals("需求标题", book.getSheetAt(0).getRow(0).getCell(1).getStringCellValue());
+  }
+
+  @Test
+  void entryStoresUploadedAttachments() {
+    when(fields.list(any())).thenReturn(uploadItems());
+    Map<String, Object> created =
+        entry.create(
+            "A",
+            body(
+                "values",
+                body(
+                    "f1", "加装照明",
+                    "f2", "车间照明不足",
+                    "f3", "安全",
+                    "f5",
+                        Collections.singletonList(
+                            body("name", "方案.pdf", "url", "/u/synthetic/plan.pdf")),
+                    "f6",
+                        Collections.singletonList(
+                            body("name", "现场.png", "url", "/u/synthetic/site.png")))),
+            50L);
+    String id = str(created.get("id"));
+    String dataId =
+        str(store.one("SELECT data_id FROM rm_demand WHERE id=?", id).get("dataId"));
+    String original =
+        str(
+            store
+                .one("SELECT original_data FROM fm_user_form_data WHERE id=?", dataId)
+                .get("originalData"));
+    assertTrue(original.contains("/u/synthetic/plan.pdf"));
+    assertTrue(original.contains("方案.pdf"));
+    assertTrue(original.contains("/u/synthetic/site.png"));
+  }
+
+  @Test
+  void entryRejectsForeignUploadUrl() {
+    when(fields.list(any())).thenReturn(uploadItems());
+    BaseException error =
+        assertThrows(
+            BaseException.class,
+            () ->
+                entry.create(
+                    "A",
+                    body(
+                        "values",
+                        body(
+                            "f1", "标题",
+                            "f2", "内容",
+                            "f5",
+                                Collections.singletonList(
+                                    body("name", "x.pdf", "url", "http://evil.example/x.pdf")))),
+                    50L));
+    assertTrue(error.getMsg().contains("附件地址无效"));
+  }
+
+  @Test
+  void entryRejectsBlankRequiredUploadInBatch() {
+    when(fields.list(any())).thenReturn(uploadItems());
+    BaseException error =
+        assertThrows(
+            BaseException.class,
+            () -> entry.create("A", body("values", body("f1", "标题", "f2", "内容")), 50L));
+    assertTrue(error.getMsg().contains("请上传"));
+    BaseException batchError =
+        assertThrows(
+            BaseException.class,
+            () ->
+                entry.create(
+                    "A", body("batch", true, "values", body("f1", "标题", "f2", "内容")), 50L));
+    assertTrue(batchError.getMsg().contains("请上传"));
+  }
+
+  @Test
+  void entryRejectsBlankCollectionsForRequiredFields() {
+    BaseException input =
+        assertThrows(
+            BaseException.class,
+            () ->
+                entry.create(
+                    "A",
+                    body("values", body("f1", Collections.singletonList(" "), "f2", "内容")),
+                    50L));
+    assertTrue(input.getMsg().contains("需求标题"));
+    when(fields.list(any())).thenReturn(uploadItems());
+    BaseException upload =
+        assertThrows(
+            BaseException.class,
+            () ->
+                entry.create(
+                    "A",
+                    body(
+                        "values",
+                        body(
+                            "f1", "标题",
+                            "f2", "内容",
+                            "f5", Collections.singletonList(null))),
+                    50L));
+    assertTrue(upload.getMsg().contains("请上传"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void entryReportsMissingRequiredChoiceAndImageUpload() {
+    List<Map<String, Object>> options = new ArrayList<>();
+    options.add(body("label", "设备", "value", "1"));
+    options.add(body("label", "安全", "value", "2"));
+    Map<String, Object> scheme = new LinkedHashMap<>();
+    scheme.put("config", body("options", options));
+    List<UserFormItemEntity> items = new ArrayList<>();
+    items.add(entryItem("f1", "标题", FormItemTypeEnum.INPUT, true, 1L, null));
+    items.add(entryItem("f2", "内容", FormItemTypeEnum.TEXTAREA, true, 2L, null));
+    items.add(entryItem("f3", "类别", FormItemTypeEnum.CHECKBOX, true, 3L, scheme));
+    items.add(entryItem("f4", "现场图片", FormItemTypeEnum.IMAGE_UPLOAD, true, 4L, null));
+    when(fields.list(any())).thenReturn(items);
+    Map<String, Object> result =
+        entry.preview(
+            "A",
+            body("rows", Collections.singletonList(body("values", body("f1", "标题", "f2", "内容")))),
+            50L);
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+    assertEquals(Boolean.FALSE, rows.get(0).get("valid"));
+    assertTrue(str(rows.get(0).get("errors")).contains("请填写：类别"));
+    assertTrue(str(rows.get(0).get("errors")).contains("请上传：现场图片"));
+    assertTrue(str(rows.get(0).get("missing")).contains("类别"));
+    assertTrue(str(rows.get(0).get("missing")).contains("现场图片"));
+    BaseException error =
+        assertThrows(
+            BaseException.class,
+            () -> entry.create("A", body("values", body("f1", "标题", "f2", "内容")), 50L));
+    assertTrue(error.getMsg().contains("类别"));
+    assertTrue(error.getMsg().contains("现场图片"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void entryPreviewMarksBlankRequiredUpload() {
+    when(fields.list(any())).thenReturn(uploadItems());
+    Map<String, Object> result =
+        entry.preview(
+            "A",
+            body("rows", Collections.singletonList(body("values", body("f1", "标题", "f2", "内容")))),
+            50L);
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) result.get("rows");
+    assertEquals(Boolean.FALSE, rows.get(0).get("valid"));
+    assertTrue(str(rows.get(0).get("errors")).contains("请上传"));
+    assertTrue(str(rows.get(0).get("missing")).contains("附件"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void entrySchemaSupportsUploadOnlyInDialog() {
+    when(fields.list(any())).thenReturn(uploadItems());
+    Map<String, Object> schema = entry.schema("A", 50L);
+    List<Map<String, Object>> list = (List<Map<String, Object>>) schema.get("fields");
+    Map<String, Object> upload = null;
+    for (Map<String, Object> field : list) if ("f5".equals(field.get("key"))) upload = field;
+    assertNotNull(upload);
+    assertEquals(Boolean.TRUE, upload.get("supported"));
+    assertEquals(Boolean.FALSE, upload.get("batchSupported"));
+    assertEquals(Integer.valueOf(2), upload.get("limit"));
+    assertEquals("", upload.get("accept"));
+  }
+
+  @Test
+  void entryTemplateSkipsUploadsAndAddsDropdowns() throws Exception {
+    when(fields.list(any())).thenReturn(uploadItems());
+    DemandEntry.TemplateFile file = entry.template("A", 50L);
+    XSSFWorkbook book = new XSSFWorkbook(new java.io.ByteArrayInputStream(file.bytes));
+    assertEquals(2, book.getNumberOfSheets());
+    XSSFSheet sheet = book.getSheetAt(0);
+    assertEquals("填报人", sheet.getRow(0).getCell(0).getStringCellValue());
+    assertEquals("类别", sheet.getRow(0).getCell(3).getStringCellValue());
+    assertEquals("多选类别", sheet.getRow(0).getCell(4).getStringCellValue());
+    assertEquals(5, sheet.getRow(0).getLastCellNum());
+    assertFalse(sheet.getDataValidations().isEmpty());
+    boolean multiDropdown = false;
+    for (DataValidation validation : sheet.getDataValidations()) {
+      org.apache.poi.ss.util.CellRangeAddressList regions = validation.getRegions();
+      if (regions.getCellRangeAddress(0).getFirstColumn() == 4) {
+        multiDropdown = true;
+        assertEquals("多选可填多个", validation.getPromptBoxTitle());
+        assertTrue(validation.getPromptBoxText().contains("逗号"));
+      }
+    }
+    assertTrue(multiDropdown, "多选列应有下拉提示");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void entrySkipsRequiredChoiceWithoutOptions() throws Exception {
+    List<UserFormItemEntity> items = new ArrayList<>();
+    items.add(entryItem("f1", "标题", FormItemTypeEnum.INPUT, true, 1L, null));
+    items.add(entryItem("f2", "内容", FormItemTypeEnum.TEXTAREA, true, 2L, null));
+    items.add(entryItem("f3", "动态多选", FormItemTypeEnum.CHECKBOX, true, 3L, null));
+    when(fields.list(any())).thenReturn(items);
+    Map<String, Object> schema = entry.schema("A", 50L);
+    Map<String, Object> dynamic = null;
+    for (Map<String, Object> field : (List<Map<String, Object>>) schema.get("fields"))
+      if ("f3".equals(field.get("key"))) dynamic = field;
+    assertNotNull(dynamic);
+    assertEquals(Boolean.FALSE, dynamic.get("supported"));
+    assertEquals(Boolean.FALSE, dynamic.get("batchSupported"));
+    Map<String, Object> created =
+        entry.create("A", body("values", body("f1", "标题", "f2", "内容")), 50L);
+    assertNotNull(created.get("id"));
+    DemandEntry.TemplateFile file = entry.template("A", 50L);
+    XSSFWorkbook book = new XSSFWorkbook(new java.io.ByteArrayInputStream(file.bytes));
+    assertEquals(3, book.getSheetAt(0).getRow(0).getLastCellNum());
+  }
+
+  @Test
+  void entryMatchesWholeMultiLabelWithSeparator() {
+    List<Map<String, Object>> options = new ArrayList<>();
+    options.add(body("label", "薪酬，福利", "value", "1"));
+    options.add(body("label", "环境", "value", "2"));
+    Map<String, Object> scheme = new LinkedHashMap<>();
+    scheme.put("config", body("options", options));
+    List<UserFormItemEntity> items = new ArrayList<>();
+    items.add(entryItem("f1", "标题", FormItemTypeEnum.INPUT, true, 1L, null));
+    items.add(entryItem("f2", "内容", FormItemTypeEnum.TEXTAREA, true, 2L, null));
+    items.add(entryItem("f3", "改善方向", FormItemTypeEnum.CHECKBOX, true, 3L, scheme));
+    when(fields.list(any())).thenReturn(items);
+    Map<String, Object> created =
+        entry.create(
+            "A",
+            body("values", body("f1", "标题", "f2", "内容", "f3", "薪酬，福利")),
+            50L);
+    String id = str(created.get("id"));
+    String dataId =
+        str(store.one("SELECT data_id FROM rm_demand WHERE id=?", id).get("dataId"));
+    String original =
+        str(
+            store
+                .one("SELECT original_data FROM fm_user_form_data WHERE id=?", dataId)
+                .get("originalData"));
+    assertTrue(original.contains("薪酬，福利"));
+    assertTrue(original.contains("\"f3\":[\"1\"]") || original.contains("[\"1\"]"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void entryStoresMultipleImageSelectOptions() {
+    List<Map<String, Object>> options = new ArrayList<>();
+    options.add(body("label", "现场一", "value", "p1"));
+    options.add(body("label", "现场二", "value", "p2"));
+    Map<String, Object> scheme = new LinkedHashMap<>();
+    scheme.put("multiple", true);
+    scheme.put("config", body("options", options));
+    List<UserFormItemEntity> items = new ArrayList<>();
+    items.add(entryItem("f1", "标题", FormItemTypeEnum.INPUT, true, 1L, null));
+    items.add(entryItem("f2", "内容", FormItemTypeEnum.TEXTAREA, true, 2L, null));
+    items.add(entryItem("f3", "现场照片", FormItemTypeEnum.IMAGE_SELECT, true, 3L, scheme));
+    when(fields.list(any())).thenReturn(items);
+    Map<String, Object> schema = entry.schema("A", 50L);
+    Map<String, Object> field = null;
+    for (Map<String, Object> item : (List<Map<String, Object>>) schema.get("fields"))
+      if ("f3".equals(item.get("key"))) field = item;
+    assertNotNull(field);
+    assertEquals(Boolean.TRUE, field.get("multiple"));
+    assertEquals(2, ((List<?>) field.get("options")).size());
+    Map<String, Object> created =
+        entry.create(
+            "A",
+            body("values", body("f1", "标题", "f2", "内容", "f3", "现场一,现场二")),
+            50L);
+    String id = str(created.get("id"));
+    String dataId =
+        str(store.one("SELECT data_id FROM rm_demand WHERE id=?", id).get("dataId"));
+    String original =
+        str(
+            store
+                .one("SELECT original_data FROM fm_user_form_data WHERE id=?", dataId)
+                .get("originalData"));
+    assertTrue(original.contains("\"f3\":[\"p1\",\"p2\"]"));
+    assertTrue(original.contains("现场一"));
+    assertTrue(original.contains("现场二"));
+  }
+
+  @Test
+  void entryRejectsMissingRequiredAndVoidedCollection() {
+    BaseException missing =
+        assertThrows(
+            BaseException.class,
+            () -> entry.create("A", body("values", body("f2", "只有内容")), 50L));
+    assertTrue(missing.getMsg().contains("需求标题"));
+    jdbc.update("UPDATE rm_demand_form SET voided=TRUE WHERE form_key='A'");
+    assertThrows(
+        BaseException.class,
+        () ->
+            entry.create(
+                "A", body("values", body("f1", "标题", "f2", "内容")), 50L));
+  }
+
+  @Test
+  void entrySchemaReturnsOptions() {
+    Map<String, Object> schema = entry.schema("A", 50L);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> fields = (List<Map<String, Object>>) schema.get("fields");
+    assertEquals(3, fields.size());
+    Map<String, Object> radio = null;
+    for (Map<String, Object> field : fields) if ("f3".equals(field.get("key"))) radio = field;
+    assertNotNull(radio);
+    assertEquals("RADIO", radio.get("type"));
+    @SuppressWarnings("unchecked")
+    List<Map<String, String>> options = (List<Map<String, String>>) radio.get("options");
+    assertEquals(2, options.size());
+  }
+
   private void configureApproval(boolean required) {
     configureApprovalMode(required ? "DIRECT" : "NONE");
+  }
+
+  private static String str(Object value) {
+    return value == null ? "" : value.toString();
   }
 
   private void configureApprovalMode(String mode) {

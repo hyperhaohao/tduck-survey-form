@@ -234,6 +234,33 @@ public class DemandNotices {
     }
   }
 
+  /** 管理员代录：仅通知被代录的填报人，不向全部管理员扇出，避免批量导入形成消息风暴。 */
+  public void entry(Map<String, Object> demand, Long submitterId, Long operatorId) {
+    try {
+      if (submitterId == null || submitterId.equals(operatorId)) return;
+      String formKey = str(demand.get("formKey"));
+      String demandId = str(demand.get("id"));
+      if (formKey.isEmpty() || demandId.isEmpty()) return;
+      if (store.count(
+              "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=? AND kind=? AND demand_id=?",
+              submitterId,
+              NEW_DEMAND,
+              demandId)
+          > 0) return;
+      insert(
+          submitterId,
+          NEW_DEMAND,
+          formKey,
+          demandId,
+          null,
+          null,
+          "管理员已为你录入需求",
+          newDemandContent(demand, formKey));
+    } catch (Exception error) {
+      log.warn("代录消息失败：{}", demand.get("id"), error);
+    }
+  }
+
   /** 新需求正文：单据、填报人、部门、时间、单号与内容。 */
   private String newDemandContent(Map<String, Object> demand, String formKey) {
     boolean anonymous = flag(demand.get("anonymous"));

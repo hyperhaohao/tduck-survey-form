@@ -221,6 +221,36 @@ public class DemandFormFields {
     return clip(String.join("；", parts));
   }
 
+  /** 管理员录入的标题：优先标题/主题/事项类题目，其次第一个非空显示值。 */
+  public String titleOf(List<FormFieldVO> fields, Map<String, Object> data) {
+    if (fields != null) {
+      for (FormFieldVO field : fields) {
+        if (isDepartmentField(field)) continue;
+        String label = plain(field.getLabel());
+        if (label.contains("标题") || label.contains("主题") || label.contains("事项")) {
+          String value = displayValue(field, data).trim();
+          if (!value.isEmpty()) return clipTitle(value);
+        }
+      }
+      for (FormFieldVO field : fields) {
+        if (isDepartmentField(field)) continue;
+        String value = displayValue(field, data).trim();
+        if (!value.isEmpty()) return clipTitle(value);
+      }
+    }
+    if (data != null)
+      for (Object value : data.values())
+        if (value instanceof String && !value.toString().trim().isEmpty())
+          return clipTitle(value.toString().trim());
+    return "需求反馈";
+  }
+
+  private String clipTitle(String value) {
+    String text = value == null ? "" : value.trim();
+    if (text.isEmpty()) return "需求反馈";
+    return text.length() > 200 ? text.substring(0, 200) : text;
+  }
+
   /** 当前表单题目之外的旧键，避免改题/删题后历史答案丢失。 */
   public String otherText(List<FormFieldVO> fields, Map<String, Object> data) {
     if (data == null || data.isEmpty()) return "";
