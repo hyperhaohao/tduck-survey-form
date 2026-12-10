@@ -54,6 +54,7 @@ public class DemandSubmission {
     String title = extractTitle(entity.getOriginalData());
     List<String> departments = formFields.snapshot(userId, anonymous);
     String departmentJson = JSONUtil.toJsonStr(departments);
+    String departmentKeysJson = formFields.snapshotKeysJson(userId, anonymous);
     String submitterName = anonymous ? "匿名" : access.name(userId);
     Map<String, Object> inserted =
         insertDemand(
@@ -65,6 +66,7 @@ public class DemandSubmission {
             backend ? userId : null,
             queryCode == null ? null : hash(queryCode),
             departmentJson,
+            departmentKeysJson,
             title);
     String demandId = str(inserted.get("id"));
     String requestNo = str(inserted.get("requestNo"));
@@ -121,6 +123,7 @@ public class DemandSubmission {
       Long submittedBy,
       String queryHash,
       String departmentJson,
+      String departmentKeysJson,
       String title) {
     String demandId = id();
     String requestNo =
@@ -129,7 +132,7 @@ public class DemandSubmission {
             + "-"
             + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
     store.update(
-        "INSERT INTO rm_demand(id,data_id,form_key,request_no,title,submitter_id,submitter_name,anonymous,submitted_by,query_hash,department) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO rm_demand(id,data_id,form_key,request_no,title,submitter_id,submitter_name,anonymous,submitted_by,query_hash,department,department_keys) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         demandId,
         dataId,
         formKey,
@@ -140,7 +143,8 @@ public class DemandSubmission {
         anonymous,
         submittedBy,
         queryHash,
-        departmentJson);
+        departmentJson,
+        departmentKeysJson);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("id", demandId);
     result.put("requestNo", requestNo);

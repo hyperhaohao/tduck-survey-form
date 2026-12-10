@@ -57,6 +57,23 @@ public class DemandFormFields {
     return JSONUtil.toJsonStr(snapshot(userId, anonymous));
   }
 
+  /** 提交时的部门标识快照；匿名固定空数组，用于按部门范围筛选需求。 */
+  public List<String> snapshotKeys(Long userId, boolean anonymous) {
+    if (anonymous || userId == null) return new ArrayList<>();
+    List<String> keys = new ArrayList<>();
+    for (Map<String, Object> row :
+        store.rows(
+            "SELECT d.dept_key FROM rm_demand_user_dept ud JOIN rm_demand_dept d ON d.dept_key=ud.dept_key AND d.active=TRUE WHERE ud.user_id=? ORDER BY d.sort_no,d.name",
+            userId))
+      keys.add(String.valueOf(row.get("deptKey")));
+    return keys;
+  }
+
+  /** 写入 rm_demand.department_keys 的 JSON 数组文本。 */
+  public String snapshotKeysJson(Long userId, boolean anonymous) {
+    return JSONUtil.toJsonStr(snapshotKeys(userId, anonymous));
+  }
+
   /** 导出“附件”列：按表单字段类型收集附件，并兼容 upload / image_upload 历史键。 */
   public String attachmentSummary(List<FormFieldVO> fields, Map<String, Object> data) {
     Set<String> parts = new LinkedHashSet<>();

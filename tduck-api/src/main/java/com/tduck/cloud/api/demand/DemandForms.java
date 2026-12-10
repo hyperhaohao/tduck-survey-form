@@ -587,7 +587,7 @@ public class DemandForms {
     access.requireManage(key, userId);
     List<Map<String, Object>> rows =
         store.rows(
-            "SELECT a.user_id,u.name,a.can_fill,a.can_handle,a.can_manage,a.required FROM rm_demand_acl a JOIN ac_user u ON u.id=a.user_id WHERE a.form_key=? ORDER BY u.name,a.user_id",
+            "SELECT a.user_id,u.name,a.can_fill,a.can_handle,a.can_manage,a.required,a.view_scope FROM rm_demand_acl a JOIN ac_user u ON u.id=a.user_id WHERE a.form_key=? ORDER BY u.name,a.user_id",
             key);
     normalizeMemberFlags(rows);
     return rows;
@@ -599,7 +599,15 @@ public class DemandForms {
       row.put("canHandle", flag(row.get("canHandle")));
       row.put("canManage", flag(row.get("canManage")));
       row.put("required", flag(row.get("required")));
+      row.put("viewScope", viewScope(row.get("viewScope")));
+      if (row.containsKey("viewLeaderOnly"))
+        row.put("viewLeaderOnly", flag(row.get("viewLeaderOnly")));
     }
+  }
+  /** 查看范围只接受 NONE/DEPT/ALL，其他值按不可查看处理。 */
+  static String viewScope(Object value) {
+    String scope = value == null ? "" : value.toString().trim().toUpperCase(Locale.ROOT);
+    return "DEPT".equals(scope) ? "DEPT" : "ALL".equals(scope) ? "ALL" : "NONE";
   }
   /** 单据管理员读取可分派的经办人，不暴露完整成员名单。 */
   public List<Map<String, Object>> handlers(String key, Long userId) {
@@ -628,7 +636,7 @@ public class DemandForms {
       throw new BaseException("用户不存在或已停用");
     Map<String, Object> old =
         store.one(
-            "SELECT can_fill,can_handle,can_manage,required FROM rm_demand_acl WHERE form_key=? AND user_id=?",
+            "SELECT can_fill,can_handle,can_manage,required,view_scope FROM rm_demand_acl WHERE form_key=? AND user_id=?",
             key,
             memberId);
     boolean canManage =
@@ -653,15 +661,20 @@ public class DemandForms {
             ? flag(body.get("canHandle"))
             : old != null && flag(old.get("canHandle"));
     if (required) canFill = true;
+    String viewScope =
+        body.containsKey("viewScope")
+            ? viewScope(body.get("viewScope"))
+            : old != null ? viewScope(old.get("viewScope")) : "NONE";
     store.update("DELETE FROM rm_demand_acl WHERE form_key=? AND user_id=?", key, memberId);
     store.update(
-        "INSERT INTO rm_demand_acl(form_key,user_id,can_fill,can_handle,can_manage,required) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO rm_demand_acl(form_key,user_id,can_fill,can_handle,can_manage,required,view_scope) VALUES(?,?,?,?,?,?,?)",
         key,
         memberId,
         canFill,
         canHandle,
         canManage,
-        required);
+        required,
+        viewScope);
     syncLegacyUserRequired(key, memberId, required, userId);
   }
 

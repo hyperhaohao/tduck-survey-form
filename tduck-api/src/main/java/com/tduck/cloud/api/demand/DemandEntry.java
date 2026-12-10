@@ -142,6 +142,7 @@ public class DemandEntry {
     dataService.saveFormResult(entity);
     String dataId = String.valueOf(entity.getId());
     String department = formFields.snapshotJson(submitterId, false);
+    String departmentKeys = formFields.snapshotKeysJson(submitterId, false);
     Map<String, Object> inserted =
         submission.insertDemand(
             formKey,
@@ -152,6 +153,7 @@ public class DemandEntry {
             operatorId,
             null,
             department,
+            departmentKeys,
             title);
     String demandId = str(inserted.get("id"));
     String requestNo = str(inserted.get("requestNo"));

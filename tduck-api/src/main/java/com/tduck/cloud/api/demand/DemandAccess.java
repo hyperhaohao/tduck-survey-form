@@ -2,6 +2,7 @@ package com.tduck.cloud.api.demand;
 
 import static com.tduck.cloud.api.demand.DemandStore.*;
 
+import cn.hutool.json.JSONUtil;
 import com.tduck.cloud.account.entity.UserEntity;
 import com.tduck.cloud.account.service.UserService;
 import com.tduck.cloud.common.exception.BaseException;
@@ -95,29 +96,92 @@ public class DemandAccess {
   public DemandGrants effectiveGrants(Long userId) {
     DemandGrants grants = new DemandGrants();
     if (userId == null || !enabled()) return grants;
+    Map<String, String> departmentPaths = departmentPaths();
+    Set<String> ownDepartments =
+        expandDepartments(departmentPaths, ownDepartmentKeys(userId));
     for (Map<String, Object> row :
         store.rows(
-            "SELECT form_key,can_fill,can_handle,can_manage FROM rm_demand_acl WHERE user_id=?",
-            userId))
-      grants.add(
-          String.valueOf(row.get("formKey")),
-          row.get("canFill"),
-          row.get("canHandle"),
-          row.get("canManage"));
+            "SELECT form_key,can_fill,can_handle,can_manage,view_scope FROM rm_demand_acl WHERE user_id=?",
+            userId)) {
+      String formKey = String.valueOf(row.get("formKey"));
+      grants.add(formKey, row.get("canFill"), row.get("canHandle"), row.get("canManage"));
+      addView(grants, formKey, row.get("viewScope"), ownDepartments);
+    }
     for (Map<String, Object> row :
         store.rows(
-            "SELECT ad.form_key,ad.can_fill,ad.can_handle,ad.can_manage FROM rm_demand_acl_dept ad "
+            "SELECT ad.form_key,ad.dept_key,ad.can_fill,ad.can_handle,ad.can_manage,ad.view_scope,ad.view_leader_only FROM rm_demand_acl_dept ad "
                 + "JOIN rm_demand_user_dept ud ON ud.user_id=? "
                 + "JOIN rm_demand_dept pd ON pd.dept_key=ud.dept_key AND pd.active=TRUE "
                 + "JOIN rm_demand_dept gd ON gd.dept_key=ad.dept_key AND gd.active=TRUE "
                 + "WHERE pd.path=gd.path OR LOCATE(CONCAT(gd.path,'/'),pd.path)=1",
+            userId)) {
+      String formKey = String.valueOf(row.get("formKey"));
+      grants.add(formKey, row.get("canFill"), row.get("canHandle"), row.get("canManage"));
+      if (!flag(row.get("viewLeaderOnly")))
+        addView(
+            grants,
+            formKey,
+            row.get("viewScope"),
+            expandDepartments(
+                departmentPaths, Collections.singleton(String.valueOf(row.get("deptKey")))));
+    }
+    for (Map<String, Object> row :
+        store.rows(
+            "SELECT ad.form_key,gd.dept_key,ad.view_scope FROM rm_demand_acl_dept ad "
+                + "JOIN rm_demand_dept gd ON gd.dept_key=ad.dept_key AND gd.active=TRUE "
+                + "WHERE ad.view_scope<>'NONE' AND ad.view_leader_only=TRUE AND ("
+                + "EXISTS(SELECT 1 FROM rm_demand_dept ld JOIN rm_demand_dept_leader l ON l.dept_key=ld.dept_key AND l.user_id=? "
+                + "WHERE ld.active=TRUE AND (ld.path=gd.path OR LOCATE(CONCAT(gd.path,'/'),ld.path)=1)) "
+                + "OR EXISTS(SELECT 1 FROM rm_demand_dept ld2 WHERE ld2.active=TRUE AND ld2.leader_id=? "
+                + "AND (ld2.path=gd.path OR LOCATE(CONCAT(gd.path,'/'),ld2.path)=1)))",
+            userId,
             userId))
-      grants.add(
+      addView(
+          grants,
           String.valueOf(row.get("formKey")),
-          row.get("canFill"),
-          row.get("canHandle"),
-          row.get("canManage"));
+          row.get("viewScope"),
+          expandDepartments(
+              departmentPaths, Collections.singleton(String.valueOf(row.get("deptKey")))));
     return grants;
+  }
+  /** 合并查看范围：全部或指定部门树。 */
+  private void addView(
+      DemandGrants grants, String formKey, Object viewScope, Set<String> departmentKeys) {
+    String scope = viewScope == null ? "" : viewScope.toString();
+    if ("ALL".equalsIgnoreCase(scope)) grants.addViewAll(formKey);
+    else if ("DEPT".equalsIgnoreCase(scope)) grants.addViewDept(formKey, departmentKeys);
+  }
+  /** 有效部门标识与层级路径。 */
+  private Map<String, String> departmentPaths() {
+    Map<String, String> paths = new LinkedHashMap<>();
+    for (Map<String, Object> row :
+        store.rows("SELECT dept_key,path FROM rm_demand_dept WHERE active=TRUE"))
+      paths.put(String.valueOf(row.get("deptKey")), String.valueOf(row.get("path")));
+    return paths;
+  }
+  /** 当前账户所属的有效部门。 */
+  private List<String> ownDepartmentKeys(Long userId) {
+    List<String> keys = new ArrayList<>();
+    for (Map<String, Object> row :
+        store.rows(
+            "SELECT d.dept_key FROM rm_demand_user_dept ud JOIN rm_demand_dept d ON d.dept_key=ud.dept_key AND d.active=TRUE WHERE ud.user_id=?",
+            userId))
+      keys.add(String.valueOf(row.get("deptKey")));
+    return keys;
+  }
+  /** 把部门标识展开为本部门与全部下级部门。 */
+  private Set<String> expandDepartments(
+      Map<String, String> departmentPaths, Collection<String> keys) {
+    Set<String> result = new LinkedHashSet<>();
+    if (keys == null || keys.isEmpty()) return result;
+    for (String key : keys) {
+      String base = departmentPaths.get(key);
+      if (base == null) continue;
+      for (Map.Entry<String, String> entry : departmentPaths.entrySet())
+        if (entry.getValue().equals(base) || entry.getValue().startsWith(base + "/"))
+          result.add(entry.getKey());
+    }
+    return result;
   }
   /** 判断指定账户是否具有经办权限。 */
   public boolean handler(String key, Long userId) {
@@ -133,6 +197,44 @@ public class DemandAccess {
     if (userId == null) return false;
     DemandGrants grants = effectiveGrants(userId);
     return grants.canHandle(key) || grants.canManage(key);
+  }
+  /** 需求台账准入：单据管理者或任一查看授权。 */
+  public boolean ledger(Long userId) {
+    if (globalAdmin(userId)) return true;
+    if (userId == null || !enabled()) return false;
+    if (capability(userId, DemandPermissions.FORM_MANAGE)
+        || capability(userId, DemandPermissions.ORG)) return true;
+    DemandGrants grants = effectiveGrants(userId);
+    return grants.anyManage() || grants.anyView();
+  }
+  /** 要求需求台账准入。 */
+  public void requireLedger(Long userId) {
+    requireEnabled();
+    if (!ledger(userId)) throw new BaseException("仅获授权查看需求的用户可执行此操作", 403);
+  }
+  /** 是否可只读查看指定需求：总表权限或查看授权覆盖其部门快照。 */
+  public boolean canView(String key, Object departmentKeys, Long userId) {
+    if (userId == null) return false;
+    if (globalAdmin(userId)) return true;
+    DemandGrants grants = effectiveGrants(userId);
+    if (grants.canHandle(key) || grants.canManage(key)) return true;
+    if (grants.canViewAll(key)) return true;
+    Set<String> scope = grants.viewDeptKeys(key);
+    if (scope.isEmpty()) return false;
+    for (Object item : departmentKeyList(departmentKeys))
+      if (scope.contains(String.valueOf(item))) return true;
+    return false;
+  }
+  /** 解析需求部门标识快照，异常数据按空处理。 */
+  private static List<Object> departmentKeyList(Object raw) {
+    if (raw == null) return Collections.emptyList();
+    String text = raw.toString().trim();
+    if (text.isEmpty()) return Collections.emptyList();
+    try {
+      return JSONUtil.parseArray(text);
+    } catch (RuntimeException error) {
+      return Collections.emptyList();
+    }
   }
   /** 是否有其他有效单据管理员；部门直授要求至少一名在职成员。 */
   public boolean hasOtherManager(String key, Long excludeUserId, String excludeDeptKey) {
@@ -256,6 +358,7 @@ public class DemandAccess {
       m.put("global", false);
       m.put("handler", false);
       m.put("manage", false);
+      m.put("viewAny", false);
       m.put("granted", Collections.emptyList());
       m.put("permissionApi", true);
       m.put("noticeUnread", 0);
@@ -279,6 +382,7 @@ public class DemandAccess {
     m.put("global", global);
     m.put("handler", grants.anyHandle());
     m.put("manage", global || grants.anyManage());
+    m.put("viewAny", grants.anyView());
     m.put("granted", new ArrayList<>(platform));
     m.put("permissionApi", true);
     m.put(

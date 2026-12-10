@@ -274,7 +274,7 @@ public class DemandWorkflow {
       String submitEnd) {
     List<Object> args = new ArrayList<>();
     StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE ");
-    if ("managed".equals(scope)) access.requireDocumentManager(userId);
+    if ("managed".equals(scope)) access.requireLedger(userId);
     boolean global = access.globalAdmin(userId);
     DemandGrants grants = access.effectiveGrants(userId);
     DemandScope.apply(scope, userId, global, grants, where, args);
@@ -372,7 +372,7 @@ public class DemandWorkflow {
   public List<Map<String, Object>> summary(Long userId, String scope) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
-    if ("managed".equals(scope)) access.requireDocumentManager(userId);
+    if ("managed".equals(scope)) access.requireLedger(userId);
     boolean global = access.globalAdmin(userId);
     DemandGrants grants = access.effectiveGrants(userId);
     List<Object> args = new ArrayList<>();
@@ -422,7 +422,8 @@ public class DemandWorkflow {
     Map<String, Object> d =
         store.one("SELECT * FROM rm_demand WHERE id=?" + (lock ? " FOR UPDATE" : ""), demandId);
     if (d == null) throw new BaseException("需求不存在或无权访问", 403);
-    boolean staff = access.table(d.get("formKey").toString(), userId);
+    String formKey = d.get("formKey").toString();
+    boolean visible = access.canView(formKey, d.get("departmentKeys"), userId);
     boolean own = userId != null && userId.equals(number(d.get("submitterId")));
     boolean anonymous = flag(d.get("anonymous")) && matches((String) d.get("queryHash"), queryCode);
     boolean approver = false;
@@ -446,7 +447,7 @@ public class DemandWorkflow {
                       userId)
                   > 0;
     }
-    if (!staff && !own && !anonymous && !approver)
+    if (!visible && !own && !anonymous && !approver)
       throw new BaseException("需求不存在或无权访问", 403);
     return d;
   }

@@ -375,7 +375,7 @@ public class DemandDepartments {
     access.requireManage(key, userId);
     List<Map<String, Object>> rows =
         store.rows(
-            "SELECT ad.dept_key,d.name,ad.can_fill,ad.can_handle,ad.can_manage,ad.required,"
+            "SELECT ad.dept_key,d.name,ad.can_fill,ad.can_handle,ad.can_manage,ad.required,ad.view_scope,ad.view_leader_only,"
                 + "(SELECT COUNT(DISTINCT ud.user_id) FROM rm_demand_user_dept ud "
                 + "JOIN ac_user u ON u.id=ud.user_id AND u.deleted=FALSE "
                 + "JOIN rm_demand_dept pd ON pd.dept_key=ud.dept_key AND pd.active=TRUE "
@@ -399,7 +399,7 @@ public class DemandDepartments {
         == 0) throw new BaseException("部门不存在或已停用");
     Map<String, Object> old =
         store.one(
-            "SELECT can_fill,can_handle,can_manage,required FROM rm_demand_acl_dept WHERE form_key=? AND dept_key=?",
+            "SELECT can_fill,can_handle,can_manage,required,view_scope,view_leader_only FROM rm_demand_acl_dept WHERE form_key=? AND dept_key=?",
             key,
             deptKey);
     boolean canManage =
@@ -424,16 +424,26 @@ public class DemandDepartments {
             ? flag(body.get("canHandle"))
             : old != null && flag(old.get("canHandle"));
     if (required) canFill = true;
+    String viewScope =
+        body.containsKey("viewScope")
+            ? DemandForms.viewScope(body.get("viewScope"))
+            : old != null ? DemandForms.viewScope(old.get("viewScope")) : "NONE";
+    boolean viewLeaderOnly =
+        body.containsKey("viewLeaderOnly")
+            ? flag(body.get("viewLeaderOnly"))
+            : old == null || !old.containsKey("viewLeaderOnly") || flag(old.get("viewLeaderOnly"));
     store.update("DELETE FROM rm_demand_acl_dept WHERE form_key=? AND dept_key=?", key, deptKey);
     store.update(
-        "INSERT INTO rm_demand_acl_dept(form_key,dept_key,can_fill,can_handle,can_manage,created_by,required) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO rm_demand_acl_dept(form_key,dept_key,can_fill,can_handle,can_manage,created_by,required,view_scope,view_leader_only) VALUES(?,?,?,?,?,?,?,?,?)",
         key,
         deptKey,
         canFill,
         canHandle,
         canManage,
         userId,
-        required);
+        required,
+        viewScope,
+        viewLeaderOnly);
     syncLegacyDeptRequired(key, deptKey, required, userId);
   }
 

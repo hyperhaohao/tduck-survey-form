@@ -3,6 +3,8 @@ package com.tduck.cloud.api.demand;
 import com.tduck.cloud.common.exception.BaseException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** 列表、汇总与角标共用的范围条件，避免三处待办口径漂移。 */
 final class DemandScope {
@@ -36,6 +38,8 @@ final class DemandScope {
         where.append(" AND (f.user_id=? OR ");
         args.add(userId);
         in(where, args, "f.form_key", grants.manageForms());
+        where.append(" OR ");
+        view(where, args, grants);
         where.append(")");
       }
     } else if ("approval".equals(scope)) {
@@ -49,6 +53,36 @@ final class DemandScope {
       currentLeader(where, args, "d", userId);
       where.append(')');
     } else throw new BaseException("列表类型无效");
+  }
+  /** 查看授权范围：全部需求或按提交时部门快照匹配部门树；无授权使用恒假条件。 */
+  private static void view(StringBuilder where, List<Object> args, DemandGrants grants) {
+    Set<String> all = grants.viewAllForms();
+    Map<String, Set<String>> departments = grants.viewDeptForms();
+    if (all.isEmpty() && departments.isEmpty()) {
+      where.append("1=0");
+      return;
+    }
+    where.append('(');
+    if (!all.isEmpty()) {
+      in(where, args, "d.form_key", all);
+      if (!departments.isEmpty()) where.append(" OR ");
+    }
+    boolean firstForm = true;
+    for (Map.Entry<String, Set<String>> entry : departments.entrySet()) {
+      if (!firstForm) where.append(" OR ");
+      firstForm = false;
+      where.append("(d.form_key=? AND (");
+      args.add(entry.getKey());
+      boolean firstKey = true;
+      for (String key : entry.getValue()) {
+        if (!firstKey) where.append(" OR ");
+        firstKey = false;
+        where.append("LOCATE(?,d.department_keys)>0");
+        args.add("\"" + key + "\"");
+      }
+      where.append("))");
+    }
+    where.append(')');
   }
   /** 当前级步骤部门主管可审批；仅 PENDING 步骤，排除填报人本人。 */
   static void currentLeader(

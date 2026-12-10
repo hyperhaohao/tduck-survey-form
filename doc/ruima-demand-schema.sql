@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS rm_demand_acl (
  form_key VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, can_fill BOOLEAN NOT NULL DEFAULT FALSE,
  can_handle BOOLEAN NOT NULL DEFAULT FALSE, can_manage BOOLEAN NOT NULL DEFAULT FALSE,
  required BOOLEAN NOT NULL DEFAULT FALSE,
+ view_scope VARCHAR(16) NOT NULL DEFAULT 'NONE',
  PRIMARY KEY(form_key,user_id)
 );
 CREATE TABLE IF NOT EXISTS rm_demand_dept (
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS rm_demand_acl_dept (
  can_fill BOOLEAN NOT NULL DEFAULT FALSE, can_handle BOOLEAN NOT NULL DEFAULT FALSE,
  can_manage BOOLEAN NOT NULL DEFAULT FALSE, created_by BIGINT NULL,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, required BOOLEAN NOT NULL DEFAULT FALSE,
+ view_scope VARCHAR(16) NOT NULL DEFAULT 'NONE', view_leader_only BOOLEAN NOT NULL DEFAULT TRUE,
  PRIMARY KEY(form_key,dept_key)
 );
 CREATE INDEX idx_rm_demand_acl_dept_key ON rm_demand_acl_dept(dept_key);
@@ -54,7 +56,7 @@ CREATE TABLE IF NOT EXISTS rm_demand (
  request_no VARCHAR(64) NOT NULL UNIQUE, title VARCHAR(200) NOT NULL, submitter_id BIGINT NULL, submitter_name VARCHAR(100) NOT NULL,
  anonymous BOOLEAN NOT NULL, submitted_by BIGINT NULL, handler_id BIGINT NULL,
  decision VARCHAR(20) NOT NULL DEFAULT 'PENDING', progress VARCHAR(20) NOT NULL DEFAULT 'NONE',
- reason TEXT, completion TEXT, department TEXT NULL, query_hash VARCHAR(64), revision INT NOT NULL DEFAULT 0,
+ reason TEXT, completion TEXT, department TEXT NULL, department_keys TEXT NULL, query_hash VARCHAR(64), revision INT NOT NULL DEFAULT 0,
  public_version BIGINT NOT NULL DEFAULT 1, publication_skipped BOOLEAN NOT NULL DEFAULT FALSE,
  followup_at TIMESTAMP NULL,
  approval_status VARCHAR(16) NOT NULL DEFAULT 'NONE', approval_leader_id BIGINT NULL,

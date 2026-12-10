@@ -494,8 +494,149 @@ class DemandWorkflowTest {
   }
 
   @Test
-  void departmentImportRebuildsPathsAndMemberships() {
-    Map<String, Object> root =
+  void memberViewDeptScopeUsesSubmissionDepartmentSnapshot() throws Exception {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    jdbc.update(
+        "INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(60,'D1'),(40,'D2'),(20,'D3'),(70,'D1')");
+    String sameDept = create(1100, 60L, false);
+    String subDept = create(1101, 40L, false);
+    String otherDept = create(1102, 20L, false);
+    jdbc.update("INSERT INTO rm_demand_acl(form_key,user_id,view_scope) VALUES('A',70,'DEPT')");
+    Map<String, Object> page =
+        workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20);
+    assertEquals(2L, page.get("total"));
+    List<String> ids = new ArrayList<>();
+    for (Object row : (List<?>) page.get("rows"))
+      ids.add(String.valueOf(((Map<?, ?>) row).get("id")));
+    assertTrue(ids.contains(sameDept));
+    assertTrue(ids.contains(subDept));
+    assertFalse(ids.contains(otherDept));
+    assertEquals(1, workflow.summary(70L, "managed").size());
+    assertEquals(2, rowCount(export.requests(70L, "managed", "", "", "", "", "", "", "")));
+    assertEquals(0L, workflow.list(70L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    Map<String, Object> detail = workflow.detail(sameDept, 70L, null);
+    assertFalse(flag(detail.get("canManage")));
+    assertFalse(flag(detail.get("canHandle")));
+    assertFalse(flag(detail.get("canViewTable")));
+    assertThrows(
+        BaseException.class, () -> workflow.assign(sameDept, 10L, revision(sameDept), 70L));
+    assertThrows(
+        BaseException.class,
+        () ->
+            workflow.outcome(
+                sameDept,
+                body(
+                    "revision",
+                    revision(sameDept),
+                    "decision",
+                    "ACCEPTED",
+                    "progress",
+                    "PLANNED",
+                    "reason",
+                    "采纳"),
+                70L));
+    assertThrows(
+        BaseException.class, () -> workflow.reply(sameDept, "REPLY", "正式回复", 70L));
+    assertThrows(
+        BaseException.class, () -> workflow.deleteDemand(sameDept, revision(sameDept), 70L));
+    assertThrows(
+        BaseException.class, () -> workflow.detail(otherDept, 70L, null));
+    Map<String, Object> capabilities = access.capabilities(70L);
+    assertEquals(true, capabilities.get("viewAny"));
+    assertEquals(false, capabilities.get("documentAccess"));
+    assertTrue(access.ledger(70L));
+  }
+
+  @Test
+  void viewScopeKeepsSnapshotAfterMemberMovesDepartment() {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(70,'D1')");
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(60,'D1')");
+    String history = create(1110, 60L, false);
+    jdbc.update("DELETE FROM rm_demand_user_dept WHERE user_id=60 AND dept_key='D1'");
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(60,'D3')");
+    jdbc.update("INSERT INTO rm_demand_acl(form_key,user_id,view_scope) VALUES('A',70,'DEPT')");
+    assertEquals(
+        1L, workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(
+        history,
+        ((Map<?, ?>) ((List<?>) workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20)
+                    .get("rows"))
+                .get(0))
+            .get("id")
+            .toString());
+    jdbc.update("INSERT INTO rm_demand_acl(form_key,user_id,view_scope) VALUES('A',20,'DEPT')");
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(20,'D3')");
+    assertEquals(
+        0L, workflow.list(20L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+  }
+
+  @Test
+  void memberViewAllScopeSeesWholeFormIncludingAnonymous() throws Exception {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    jdbc.update(
+        "INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(60,'D1'),(20,'D3'),(70,'D1')");
+    create(1120, 60L, false);
+    create(1121, 20L, false);
+    create(1122, null, true);
+    jdbc.update("INSERT INTO rm_demand_acl(form_key,user_id,view_scope) VALUES('A',70,'ALL')");
+    assertEquals(
+        3L, workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(3, rowCount(export.requests(70L, "managed", "", "", "", "", "", "", "")));
+  }
+
+  @Test
+  void departmentViewGrantTargetsLeadersOrAllMembers() {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    jdbc.update(
+        "INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(60,'D1'),(40,'D2'),(20,'D3'),(70,'D1')");
+    jdbc.update("INSERT INTO rm_demand_dept_leader(dept_key,user_id) VALUES('D1',60),('D2',40)");
+    create(1130, 60L, false);
+    create(1131, 40L, false);
+    create(1132, 20L, false);
+    departments.save("A", "D1", body("viewScope", "DEPT", "viewLeaderOnly", true), 1L);
+    assertEquals(
+        2L, workflow.list(60L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(
+        2L, workflow.list(40L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertThrows(
+        BaseException.class,
+        () -> workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20));
+    assertEquals(false, access.capabilities(70L).get("viewAny"));
+    departments.save("A", "D1", body("viewScope", "DEPT", "viewLeaderOnly", false), 1L);
+    assertEquals(
+        2L, workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(true, access.capabilities(70L).get("viewAny"));
+  }
+
+  @Test
+  void viewScopeIsSavedAndValidated() {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(70,'D1')");
+    forms.member("A", 70L, body("viewScope", "DEPT"), 1L);
+    assertEquals(
+        "DEPT",
+        store.one("SELECT view_scope FROM rm_demand_acl WHERE form_key='A' AND user_id=70")
+            .get("viewScope"));
+    Object savedScope = null;
+    for (Map<String, Object> row : forms.members("A", 1L))
+      if ("70".equals(String.valueOf(row.get("userId")))) savedScope = row.get("viewScope");
+    assertEquals("DEPT", savedScope);
+    forms.member("A", 70L, body("viewScope", "BOGUS"), 1L);
+    assertEquals(
+        "NONE",
+        store.one("SELECT view_scope FROM rm_demand_acl WHERE form_key='A' AND user_id=70")
+            .get("viewScope"));
+    departments.save("A", "D1", body("viewScope", "ALL", "viewLeaderOnly", false), 1L);
+    Map<String, Object> row =
+        store.one(
+            "SELECT view_scope,view_leader_only FROM rm_demand_acl_dept WHERE form_key='A' AND dept_key='D1'");
+    assertEquals("ALL", row.get("viewScope"));
+    assertFalse(flag(row.get("viewLeaderOnly")));
+  }
+
+  @Test
+  void departmentImportRebuildsPathsAndMemberships() {    Map<String, Object> root =
         body("key", "X", "name", "新总部", "parentKey", null, "sort", 0);
     Map<String, Object> child =
         body("key", "X1", "name", "新研发", "parentKey", "X", "sort", 1);
