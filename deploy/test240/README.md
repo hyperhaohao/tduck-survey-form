@@ -337,3 +337,10 @@ sudo nginx -t
 - 测试：后端 184 项；前端全量 e2e 125 项通过（新增待补充补全、图片多选回显、重复行、删除行映射 4 项）。
 - 237 本次未改动：不更新代码、不更新静态、不重启，是否迁移由用户另行决定。
 - 部署来源为本地未提交工作区；尚未推送 GitHub。
+
+## 三十二、2026-12-10 公示改为公开完整工单（未部署）
+
+- 功能：需求公示改为公开实时工单，提交后随时可发布，不要求采纳结果或审批通过；点击公示直接打开只读工单（含填报内容、附件、采纳结果、正式回复、追问与审批记录，不含内部备注、草稿和操作记录）。发布时可切换「简要公示」，由整单 AI 深度思考生成标题/摘要/正文，可人工修改，不授予工单阅读权限。未办结的已公示需求仍留在待我处理。
+- 迁移：部署时先执行 `doc/ruima-demand-migration-20261210-publication-mode.sql`（`rm_demand_publication` 增加 `mode`，默认 `FULL`），再更新后端与前端。
+- Nginx：在通用 `/demand-api` 正则之前插入 `location ~ ^/demand-api/requests/[^/]+/publication/brief$`，关闭 `proxy_buffering`/`proxy_cache`/`gzip`，`proxy_http_version 1.1`、`Connection ""`、读写超时 600 秒；模板已同步 `deploy/test240/nginx.conf`。
+- 240 本次未部署、未重启，数据库与 Nginx 未改动；部署前需按上述顺序执行迁移并 reload Nginx。

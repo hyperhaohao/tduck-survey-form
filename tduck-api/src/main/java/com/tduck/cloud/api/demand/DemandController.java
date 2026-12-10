@@ -3,6 +3,7 @@ package com.tduck.cloud.api.demand;
 import static com.tduck.cloud.api.demand.DemandStore.*;
 
 import com.tduck.cloud.api.annotation.NotLogin;
+import com.tduck.cloud.ai.vo.AiStreamEvent;
 import com.tduck.cloud.common.exception.BaseException;
 import com.tduck.cloud.common.util.Result;
 import com.tduck.cloud.storage.cloud.OssStorageFactory;
@@ -10,9 +11,11 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Flux;
 
 /** 需求模块接口；普通用户只获得最小返回字段。 */
 @RestController
@@ -27,6 +30,7 @@ public class DemandController {
   private final DemandNotices notices;
   private final DemandRequired required;
   private final DemandApproval approval;
+  private final DemandPublicationBrief publicationBrief;
   /** 公开能力开关及登录后的菜单与角标。 */
   @NotLogin
   @GetMapping("/capabilities")
@@ -446,6 +450,17 @@ public class DemandController {
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
     return Result.success(
         workflow.autoPublish(id, number(body.get("revision")), user(r)));
+  }
+  /** 用整张工单生成简要公示，开启深度思考并流式返回。 */
+  @PostMapping(
+      value = "/requests/{id}/publication/brief",
+      produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+  public Flux<AiStreamEvent> publicationBrief(
+      @PathVariable String id, HttpServletRequest r, HttpServletResponse response) {
+    response.setHeader("Cache-Control", "no-cache");
+    response.setHeader("X-Accel-Buffering", "no");
+    response.setCharacterEncoding("UTF-8");
+    return publicationBrief.stream(id, user(r), "brief-" + id);
   }
   /** 记录不公示并移出待办。 */
   @PostMapping("/requests/{id}/publication/skip")

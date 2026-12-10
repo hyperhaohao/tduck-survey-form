@@ -13,6 +13,8 @@ public class DemandRateLimit implements HandlerInterceptor {
   private static final int LOOKUP_LIMIT = 30;
   /** 附件下载额度；详情页缩略图预取和重复点击会产生多次请求。 */
   private static final int ATTACHMENT_LIMIT = 120;
+  /** AI 简要公示生成额度，防止误循环消耗模型额度。 */
+  private static final int BRIEF_LIMIT = 5;
 
   private final ConcurrentHashMap<String, long[]> windows = new ConcurrentHashMap<>();
 
@@ -21,9 +23,10 @@ public class DemandRateLimit implements HandlerInterceptor {
     String path = r.getServletPath();
     boolean lookup = path.equals("/demand-api/lookup");
     boolean attachment = path.endsWith("/attachment");
-    if (!lookup && !attachment) return true;
+    boolean brief = path.endsWith("/publication/brief");
+    if (!lookup && !attachment && !brief) return true;
     long now = System.currentTimeMillis();
-    String key = key(r, attachment ? "attachment" : "lookup");
+    String key = key(r, brief ? "brief" : attachment ? "attachment" : "lookup");
     if (windows.size() > 10000) windows.entrySet().removeIf(e -> now - e.getValue()[0] > 60000);
     long[] window =
         windows.compute(
@@ -32,8 +35,9 @@ public class DemandRateLimit implements HandlerInterceptor {
                 v == null || now - v[0] > 60000
                     ? new long[] {now, 1}
                     : new long[] {v[0], v[1] + 1});
-    int limit = attachment ? ATTACHMENT_LIMIT : LOOKUP_LIMIT;
-    if (window[1] > limit) throw new BaseException("查询过于频繁，请稍后重试", 429);
+    int limit = brief ? BRIEF_LIMIT : attachment ? ATTACHMENT_LIMIT : LOOKUP_LIMIT;
+    if (window[1] > limit)
+      throw new BaseException(brief ? "AI 生成过于频繁，请稍后重试" : "查询过于频繁，请稍后重试", 429);
     return true;
   }
 
