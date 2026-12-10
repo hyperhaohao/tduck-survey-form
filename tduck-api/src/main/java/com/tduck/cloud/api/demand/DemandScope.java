@@ -79,7 +79,7 @@ final class DemandScope {
     followup(where, args, userId, grants, global);
     where.append(')');
   }
-  /** 普通未办结：排除只收集，保留经办/管理/全局范围与公示、跳过条件。 */
+  /** 普通未办结：排除只收集，保留经办/管理/全局范围与不公示条件；公示不再视为办结。 */
   private static void unresolved(
       StringBuilder where,
       List<Object> args,
@@ -97,9 +97,7 @@ final class DemandScope {
     } else {
       in(where, args, "d.form_key", grants.manageForms());
     }
-    where.append(
-            " AND d.publication_skipped=FALSE AND NOT EXISTS(SELECT 1 FROM rm_demand_publication p WHERE p.demand_id=d.id AND p.published=TRUE AND p.deleted_at IS NULL))")
-        .append(')');
+    where.append(" AND d.publication_skipped=FALSE)").append(')');
   }
   /** 只收集需求：未读才进入待办，已读即移出；不要求采纳或公示。 */
   private static void collectOnly(

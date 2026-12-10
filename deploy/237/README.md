@@ -34,7 +34,7 @@
 
 ### 2.1 增量迁移清单
 
-按部署顺序执行；237 均已 applied。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
+按部署顺序执行；237 已 applied 至第 19 项，第 20 项随下次部署执行。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
 
 | 顺序 | 文件 | 用途 |
 |---|---|---|
@@ -57,6 +57,9 @@
 | 17 | `ruima-demand-migration-20261127-round-backfill.sql` | 轮次回填（可重复） |
 | 18 | `ruima-demand-migration-20261127-required-backfill.sql` | 必填回填（可重复） |
 | 19 | `ruima-demand-migration-20261128-column-config.sql` | 按收集单列配置 |
+| 20 | `ruima-demand-migration-20261210-publication-mode.sql` | 公示方式（完整工单/简要公示） |
+
+- 2026-12-10 公示改为公开完整工单：部署时先执行第 20 项迁移，再更新后端与前端；Nginx 需在通用 `/demand-api` 正则之前插入 `location ~ ^/demand-api/requests/[^/]+/publication/brief$`（`proxy_buffering off`、`proxy_http_version 1.1`、`proxy_read_timeout 600s`），模板已同步 `deploy/237/nginx.conf`。本次尚未部署。
 
 ## 三、Casdoor
 

@@ -169,7 +169,7 @@ public class DemandExport {
           && !formKey.equals(str(row.get("formKey")))) continue;
       if (!q.isEmpty()
           && !str(row.get("title")).contains(q)
-          && !str(row.get("summary")).contains(q)) continue;
+          && !str(row.get("requestNo")).contains(q)) continue;
       String day = time(row.get("createTime")).substring(0, Math.min(10, time(row.get("createTime")).length()));
       if (submitStart != null && !submitStart.isEmpty() && day.compareTo(submitStart) < 0) continue;
       if (submitEnd != null && !submitEnd.isEmpty() && day.compareTo(submitEnd) > 0) continue;
@@ -178,9 +178,9 @@ public class DemandExport {
     boolean truncated = matched.size() > MAX_ROWS;
     if (truncated) matched = new ArrayList<>(matched.subList(0, MAX_ROWS));
     String[] headers = {
-      "需求标题", "需求编号", "收集单", "填报者", "经办人", "采纳结果", "实施进度", "提报时间", "回复时间", "摘要"
+      "需求标题", "需求编号", "收集单", "填报者", "经办人", "采纳结果", "实施进度", "提报时间", "更新时间", "公示方式", "公示摘要"
     };
-    int[] widths = {42, 22, 26, 14, 14, 10, 10, 20, 20, 50};
+    int[] widths = {42, 22, 26, 14, 14, 10, 10, 20, 20, 12, 50};
     return build(
         "需求公示",
         headers,
@@ -197,6 +197,7 @@ public class DemandExport {
               progressLabel(row.get("progress")),
               time(row.get("createTime")),
               time(row.get("updateTime")),
+              "BRIEF".equalsIgnoreCase(str(row.get("mode"))) ? "简要公示" : "完整工单",
               str(row.get("summary"))
             },
         truncated);

@@ -446,9 +446,23 @@ public class DemandWorkflow {
                       userId)
                   > 0;
     }
-    if (!staff && !own && !anonymous && !approver)
+    if (!staff && !own && !anonymous && !approver && !publishedOpen(d, userId))
       throw new BaseException("需求不存在或无权访问", 403);
     return d;
+  }
+  /** 已发布的「完整工单」公示开放只读访问：收集单未删除且对当前账户可见。 */
+  private boolean publishedOpen(Map<String, Object> demand, Long userId) {
+    if (userId == null) return false;
+    String formKey = String.valueOf(demand.get("formKey"));
+    Map<String, Object> form = access.form(formKey);
+    if (form == null) return false;
+    if (store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key=? AND is_deleted=FALSE", formKey)
+        == 0) return false;
+    if (!access.globalAdmin(userId) && !access.visible(form, userId)) return false;
+    return store.count(
+            "SELECT COUNT(*) FROM rm_demand_publication WHERE demand_id=? AND published=TRUE AND deleted_at IS NULL AND archived_at IS NULL AND mode='FULL'",
+            demand.get("id"))
+        > 0;
   }
   /** 返回详情，原表单数据只读取一次正本，内部备注与草稿独立过滤。 */
   public Map<String, Object> detail(String demandId, Long userId, String queryCode) {
@@ -516,7 +530,7 @@ public class DemandWorkflow {
                     && userId.equals(number(d.get("handlerId")))
                     && access.handler(formKey, userId))));
     d.put("canAssign", manage && !collectOnly && !approvalBlocked);
-    d.put("canPublish", manage && !collectOnly && !approvalBlocked);
+    d.put("canPublish", manage && !collectOnly);
     String messageSql =
         "SELECT id,author_id,author_name,kind,content,create_time FROM rm_demand_message WHERE demand_id=? AND ";
     if (staff)
@@ -733,7 +747,7 @@ public class DemandWorkflow {
     }
     notices.readForObject(userId, type, id);
   }
-  /** 公示列表仅查询已发布的人工选定内容，不拼接原始表单正文。 */
+  /** 已公示列表：完整工单展示的实时工单信息，简要公示展示审核快照。 */
   public List<Map<String, Object>> publications(Long userId, boolean includeArchived) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
@@ -741,7 +755,7 @@ public class DemandWorkflow {
     DemandGrants grants = access.effectiveGrants(userId);
     StringBuilder sql =
         new StringBuilder(
-            "SELECT p.id,p.title,p.summary,p.decision,p.progress,p.version,p.update_time,p.archived_at,d.form_key,d.request_no,d.submitter_name,d.create_time,u.name AS form_name,h.name AS handler_name,CASE WHEN p.version>COALESCE(r.seen_version,0) THEN TRUE ELSE FALSE END AS unread FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN rm_demand_form f ON f.form_key=d.form_key JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_read r ON r.object_type='PUBLICATION' AND r.object_id=p.id AND r.user_id=? WHERE p.published=TRUE AND p.deleted_at IS NULL");
+            "SELECT p.id,p.demand_id,p.mode,p.summary,p.version,p.archived_at,p.title AS brief_title,d.title,d.request_no,d.submitter_name,d.decision,d.progress,d.create_time,d.update_time,d.form_key,u.name AS form_name,h.name AS handler_name,CASE WHEN p.version>COALESCE(r.seen_version,0) THEN TRUE ELSE FALSE END AS unread FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN rm_demand_form f ON f.form_key=d.form_key JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_read r ON r.object_type='PUBLICATION' AND r.object_id=p.id AND r.user_id=? WHERE p.published=TRUE AND p.deleted_at IS NULL");
     List<Object> args = new ArrayList<>();
     args.add(userId);
     if (!includeArchived) {
@@ -774,22 +788,27 @@ public class DemandWorkflow {
       }
       sql.append(')');
     }
-    sql.append(" OR ?=TRUE) ORDER BY p.update_time DESC");
+    sql.append(" OR ?=TRUE) ORDER BY d.update_time DESC,p.id");
     args.add(global);
     List<Map<String, Object>> rows = store.rows(sql.toString(), args.toArray());
     for (Map<String, Object> row : rows) {
       String key = String.valueOf(row.get("formKey"));
+      String mode = "BRIEF".equalsIgnoreCase(str(row.get("mode"))) ? "BRIEF" : "FULL";
+      Object briefTitle = row.remove("briefTitle");
+      row.put("mode", mode);
+      if ("BRIEF".equals(mode) && briefTitle != null && !str(briefTitle).isEmpty())
+        row.put("title", briefTitle);
       row.put("canManage", global || grants.canManage(key));
       row.put("archived", row.remove("archivedAt") != null);
     }
     return rows;
   }
-  /** 返回公示快照，仅包含人工审核后的字段。 */
+  /** 已公示单条：完整工单返回工单标识，简要公示返回审核快照。 */
   public Map<String, Object> publication(String id, Long userId) {
     if (userId == null) throw new BaseException("请先登录", 401);
     Map<String, Object> p =
         store.one(
-            "SELECT p.id,p.title,p.summary,p.content,p.decision,p.progress,p.version,p.update_time,p.archived_at,d.form_key,u.name AS form_name FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE WHERE p.id=? AND p.published=TRUE AND p.deleted_at IS NULL",
+            "SELECT p.id,p.demand_id,p.mode,p.title,p.summary,p.content,p.version,p.archived_at,d.title AS demand_title,d.form_key,u.name AS form_name FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE WHERE p.id=? AND p.published=TRUE AND p.deleted_at IS NULL",
             id);
     if (p == null) throw new BaseException("公示不存在或已删除", 403);
     String formKey = p.get("formKey").toString();
@@ -800,16 +819,26 @@ public class DemandWorkflow {
     if (form == null || (!access.visible(form, userId) && !access.table(formKey, userId)))
       throw new BaseException("无公示阅读权限", 403);
     p.remove("formKey");
+    Object demandTitle = p.remove("demandTitle");
+    String mode = "BRIEF".equalsIgnoreCase(str(p.get("mode"))) ? "BRIEF" : "FULL";
+    p.put("mode", mode);
+    if ("BRIEF".equals(mode)) {
+      if (str(p.get("title")).isEmpty()) p.put("title", demandTitle);
+    } else {
+      // 完整工单直接打开工单详情，不再展示历史审核快照。
+      p.put("title", demandTitle);
+      p.remove("summary");
+      p.remove("content");
+    }
     p.put("archived", archived);
     p.put("canManage", manage);
     return p;
   }
-  /** 单据管理员显式发布或撤回，更新版本后重新触发未读提示。 */
+  /** 单据管理员发布完整工单或简要公示，更新版本后重新触发未读提示。 */
   @Transactional
   public void publish(String id, Map<String, Object> body, Long userId) {
     Map<String, Object> d = demand(id, userId, null, true);
     access.requireManage(d.get("formKey").toString(), userId);
-    approval.requireApproved(d);
     Map<String, Object> old =
         store.one("SELECT * FROM rm_demand_publication WHERE demand_id=? FOR UPDATE", id);
     long expected = number(body.getOrDefault("version", 0));
@@ -827,40 +856,25 @@ public class DemandWorkflow {
       message(id, userId, "AUDIT", "撤回公示");
       return;
     }
-    requireDecision(d);
-    String title = text(body.get("title"), 200),
-        summary = text(body.get("summary"), 2000),
-        content = text(body.get("content"), 20000);
-    if (old == null)
-      store.update(
-          "INSERT INTO rm_demand_publication(id,demand_id,title,summary,content,published,version,decision,progress) VALUES(?,?,?,?,?,TRUE,1,?,?)",
-          id(),
-          id,
-          title,
-          summary,
-          content,
-          d.get("decision"),
-          d.get("progress"));
-    else
-      store.update(
-          "UPDATE rm_demand_publication SET title=?,summary=?,content=?,published=TRUE,archived_at=NULL,archived_by=NULL,deleted_at=NULL,deleted_by=NULL,version=version+1,decision=?,progress=?,update_time=CURRENT_TIMESTAMP WHERE demand_id=?",
-          title,
-          summary,
-          content,
-          d.get("decision"),
-          d.get("progress"),
-          id);
-    store.update("UPDATE rm_demand SET publication_skipped=FALSE WHERE id=?", id);
-    message(id, userId, "AUDIT", "审核并发布公示");
-    publishNotice(id, d, userId);
+    boolean brief = "BRIEF".equalsIgnoreCase(str(body.get("mode")));
+    String title = clip(str(d.get("title")), 200);
+    if (title.isEmpty()) title = "需求公示";
+    String summary = "", content = "";
+    if (brief) {
+      String briefTitle = clip(str(body.get("title")), 200);
+      if (!briefTitle.isEmpty()) title = briefTitle;
+      summary = clip(str(body.get("summary")), 2000);
+      content = clip(str(body.get("content")), 20000);
+      if (content.isEmpty()) throw new BaseException("请填写简要公示正文", 409);
+    }
+    savePublished(id, d, userId, old, brief ? "BRIEF" : "FULL", title, summary, content, "发布公示");
   }
-  /** 按需求标题、采纳说明和最近正式回复生成公示；已发布时幂等跳过。 */
+  /** 批量公示公开完整工单，不要求已有采纳结果；已发布时幂等返回。 */
   @Transactional
   public Map<String, Object> autoPublish(String id, Long revision, Long userId) {
     Map<String, Object> d = demand(id, userId, null, true);
     access.requireManage(d.get("formKey").toString(), userId);
     requireWorkflow(d.get("formKey").toString());
-    approval.requireApproved(d);
     checkRevision(d, revision);
     Map<String, Object> old =
         store.one("SELECT * FROM rm_demand_publication WHERE demand_id=? FOR UPDATE", id);
@@ -870,47 +884,50 @@ public class DemandWorkflow {
       result.put("unchanged", true);
       return result;
     }
-    requireDecision(d);
     String title = clip(str(d.get("title")), 200);
     if (title.isEmpty()) title = "需求公示";
-    String reason = str(d.get("reason")), completion = str(d.get("completion"));
-    Map<String, Object> latest =
-        store.one(
-            "SELECT content FROM rm_demand_message WHERE demand_id=? AND kind='REPLY' ORDER BY create_time DESC,id DESC LIMIT 1",
-            id);
-    String content = clip(latest == null ? "" : str(latest.get("content")), 20000);
-    String summary = clip(reason.isEmpty() ? completion : reason, 2000);
-    if (content.isEmpty()) content = summary;
-    if (summary.isEmpty()) summary = content;
-    if (summary.isEmpty() || content.isEmpty())
-      throw new BaseException("缺少采纳说明，无法自动生成公示");
+    savePublished(id, d, userId, old, "FULL", title, "", "", "自动生成并发布公示");
+    store.update(
+        "UPDATE rm_demand SET revision=revision+1,update_time=CURRENT_TIMESTAMP WHERE id=?", id);
+    result.put("published", true);
+    result.put("unchanged", false);
+    return result;
+  }
+  /** 写入或更新公示记录，清空不公示标记并通知可见人员。 */
+  private void savePublished(
+      String id,
+      Map<String, Object> d,
+      Long userId,
+      Map<String, Object> old,
+      String mode,
+      String title,
+      String summary,
+      String content,
+      String action) {
     if (old == null)
       store.update(
-          "INSERT INTO rm_demand_publication(id,demand_id,title,summary,content,published,version,decision,progress) VALUES(?,?,?,?,?,TRUE,1,?,?)",
+          "INSERT INTO rm_demand_publication(id,demand_id,title,summary,content,published,version,decision,progress,mode) VALUES(?,?,?,?,?,TRUE,1,?,?,?)",
           id(),
           id,
           title,
           summary,
           content,
           d.get("decision"),
-          d.get("progress"));
+          d.get("progress"),
+          mode);
     else
       store.update(
-          "UPDATE rm_demand_publication SET title=?,summary=?,content=?,published=TRUE,archived_at=NULL,archived_by=NULL,deleted_at=NULL,deleted_by=NULL,version=version+1,decision=?,progress=?,update_time=CURRENT_TIMESTAMP WHERE demand_id=?",
+          "UPDATE rm_demand_publication SET title=?,summary=?,content=?,mode=?,published=TRUE,archived_at=NULL,archived_by=NULL,deleted_at=NULL,deleted_by=NULL,version=version+1,decision=?,progress=?,update_time=CURRENT_TIMESTAMP WHERE demand_id=?",
           title,
           summary,
           content,
+          mode,
           d.get("decision"),
           d.get("progress"),
           id);
-    store.update(
-        "UPDATE rm_demand SET publication_skipped=FALSE,revision=revision+1,update_time=CURRENT_TIMESTAMP WHERE id=?",
-        id);
-    message(id, userId, "AUDIT", "自动生成并发布公示");
+    store.update("UPDATE rm_demand SET publication_skipped=FALSE WHERE id=?", id);
+    message(id, userId, "AUDIT", action);
     publishNotice(id, d, userId);
-    result.put("published", true);
-    result.put("unchanged", false);
-    return result;
   }
   /** 记录不公示并移出待办；已公示需先撤回，不增加填报者未读版本。 */
   @Transactional
@@ -1029,13 +1046,6 @@ public class DemandWorkflow {
     if (config != null && flag(config.get("collectOnly")))
       throw new BaseException("该收集单仅收集信息，无需回复或公示", 409);
   }
-  /** 公示前必须有明确的采纳结果，正式回复不是前置条件。 */
-  private void requireDecision(Map<String, Object> demand) {
-    Object decision = demand.get("decision");
-    if (decision == null || "PENDING".equals(String.valueOf(decision)))
-      throw new BaseException("公示前必须先发布明确的采纳结果（采纳/暂缓/不采纳）", 409);
-  }
-  /** 追加有来源的操作或回复。 */
   /** 发布公示后按可见范围发送站内消息；排除操作人。 */
   private void publishNotice(String demandId, Map<String, Object> demand, Long userId) {
     Map<String, Object> publication =
@@ -1043,6 +1053,8 @@ public class DemandWorkflow {
             "SELECT id,demand_id,title,summary FROM rm_demand_publication WHERE demand_id=?",
             demandId);
     if (publication == null) return;
+    if (str(publication.get("summary")).isEmpty())
+      publication.put("summary", "完整工单已公开，请在「需求公示」中查看。");
     publication.put("formKey", demand.get("formKey"));
     notices.publication(publication, userId);
   }

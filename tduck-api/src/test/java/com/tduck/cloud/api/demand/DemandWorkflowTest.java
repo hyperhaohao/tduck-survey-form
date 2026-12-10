@@ -50,6 +50,7 @@ class DemandWorkflowTest {
   DemandApproval approval;
   DemandReminderJob reminders;
   DemandEntry entry;
+  DemandPublicationBrief brief;
   UserFormDataService dataService;
   DemandProperties properties;
   DemandPermissions permissions;
@@ -159,6 +160,7 @@ class DemandWorkflowTest {
     workflow =
         new DemandWorkflow(store, access, formItems, formFields, notices, approval, columnConfig);
     export = new DemandExport(workflow, formFields);
+    brief = new DemandPublicationBrief(store, access, formItems, formFields, approval);
     submission = new DemandSubmission(store, access, formFields, notices, approval, push);
     entry =
         new DemandEntry(
@@ -816,13 +818,18 @@ class DemandWorkflowTest {
     workflow.reply(id, "REPLY", "正式回复", 50L);
     workflow.publish(
         id,
-        body("published", true, "version", 0, "title", "公示标题", "summary", "摘要", "content", "正文"),
+        body("published", true, "version", 0),
         50L);
+    // 公示只是公开工单，未办结时仍留在待我处理。
+    assertEquals(1L, access.capabilities(50L).get("pending"));
+    assertEquals(
+        1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(
+        1L, workflow.list(50L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
+    outcome(id, "ACCEPTED", "COMPLETED", "采纳说明", "完成说明");
     assertEquals(0L, access.capabilities(50L).get("pending"));
     assertEquals(
         0L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
-    assertEquals(
-        1L, workflow.list(50L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
     assertEquals(2, forms.handlers("A", 50L).size());
     assertTrue(forms.members("A", 50L).stream().anyMatch(row -> number(row.get("userId")) == 50L));
     assertThrows(BaseException.class, () -> forms.handlers("A", 40L));
@@ -867,20 +874,19 @@ class DemandWorkflowTest {
   }
 
   @Test
-  void autoPublishGeneratesContentAndIsIdempotent() {
+  void autoPublishMarksFullPublicationAndIsIdempotent() {
     String id = create(100, 10L, false);
     assignTo(id, 30);
-    outcome(id, "ACCEPTED", "PLANNED", "采纳说明", "");
-    workflow.reply(id, "REPLY", "正式回复", 30L);
     long revision = revision(id);
     Map<String, Object> first = workflow.autoPublish(id, revision, 50L);
     assertEquals(true, first.get("published"));
     assertEquals(false, first.get("unchanged"));
     Map<String, Object> publication =
         store.one("SELECT * FROM rm_demand_publication WHERE demand_id=?", id);
+    assertEquals("FULL", publication.get("mode"));
     assertEquals("改进建议100", publication.get("title"));
-    assertEquals("采纳说明", publication.get("summary"));
-    assertEquals("正式回复", publication.get("content"));
+    assertEquals("", publication.get("summary"));
+    assertEquals("", publication.get("content"));
     assertThrows(BaseException.class, () -> workflow.autoPublish(id, revision, 50L));
     Map<String, Object> second = workflow.autoPublish(id, revision(id), 50L);
     assertEquals(true, second.get("unchanged"));
@@ -889,40 +895,42 @@ class DemandWorkflowTest {
         number(
             store.one("SELECT version FROM rm_demand_publication WHERE demand_id=?", id)
                 .get("version")));
+    // 没有采纳结果也可公示完整工单。
     String empty = create(101, 10L, false);
-    assertThrows(BaseException.class, () -> workflow.autoPublish(empty, revision(empty), 50L));
-    String fallback = create(102, 10L, false);
-    assignTo(fallback, 30);
-    outcome(fallback, "DEFERRED", "NONE", "暂缓说明", "");
-    workflow.autoPublish(fallback, revision(fallback), 50L);
-    Map<String, Object> fallbackPublication =
-        store.one("SELECT summary,content FROM rm_demand_publication WHERE demand_id=?", fallback);
-    assertEquals("暂缓说明", fallbackPublication.get("summary"));
-    assertEquals("暂缓说明", fallbackPublication.get("content"));
+    assertEquals(true, workflow.autoPublish(empty, revision(empty), 50L).get("published"));
+    assertEquals(
+        "FULL",
+        store.one("SELECT mode FROM rm_demand_publication WHERE demand_id=?", empty).get("mode"));
   }
 
   @Test
-  void publicationRequiresExplicitDecisionNotReply() {
+  void publicationWorksWithoutDecisionAndKeepsPending() {
     String id = create(100, 10L, false);
     assignTo(id, 30);
-    Map<String, Object> publication =
-        body(
-            "published", true, "version", 0, "title", "公示标题", "summary", "摘要", "content", "正文");
-    assertThrows(BaseException.class, () -> workflow.publish(id, publication, 50L));
-    assertThrows(BaseException.class, () -> workflow.autoPublish(id, revision(id), 50L));
-    outcome(id, "DEFERRED", "NONE", "暂缓说明", "");
+    Map<String, Object> publication = body("published", true, "version", 0);
+    assertThrows(BaseException.class, () -> workflow.publish(id, publication, 30L));
     workflow.publish(id, publication, 50L);
     assertEquals(1, workflow.publications(20L, false).size());
+    assertEquals("FULL", workflow.publications(20L, false).get(0).get("mode"));
+    assertEquals(
+        1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    outcome(id, "DEFERRED", "NONE", "暂缓说明", "");
+    assertEquals(
+        1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    outcome(id, "ACCEPTED", "COMPLETED", "采纳说明", "完成说明");
+    assertEquals(
+        0L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
 
-    String auto = create(101, 10L, false);
-    assignTo(auto, 30);
-    outcome(auto, "ACCEPTED", "PLANNED", "采纳说明", "");
-    Map<String, Object> result = workflow.autoPublish(auto, revision(auto), 50L);
-    assertEquals(Boolean.TRUE, result.get("published"));
-    Map<String, Object> row =
-        store.one("SELECT summary,content FROM rm_demand_publication WHERE demand_id=?", auto);
-    assertEquals("采纳说明", row.get("summary"));
-    assertEquals("采纳说明", row.get("content"));
+    // 部门主管审批中的需求也可公示。
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String pending = create(9101, 10L, false);
+    workflow.publish(pending, body("published", true, "version", 0), 50L);
+    assertEquals(
+        "PENDING",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", pending)
+            .get("approvalStatus"));
+    assertEquals(2, workflow.publications(20L, false).size());
   }
 
   @Test
@@ -1083,22 +1091,18 @@ class DemandWorkflowTest {
     assignTo(id, 30);
     outcome(id, "DEFERRED", "NONE", "暂缓说明", "");
     workflow.reply(id, "REPLY", "正式回复", 1L);
-    workflow.publish(
-        id,
-        body(
-            "published", true, "version", 0, "title", "公开标题", "summary", "脱敏摘要", "content", "正式说明"),
-        1L);
+    workflow.publish(id, body("published", true, "version", 0), 1L);
     DemandExport.ExportFile file = export.publications(20L, "", "", "", "");
     try (XSSFWorkbook workbook = book(file)) {
       Sheet sheet = workbook.getSheetAt(0);
       assertEquals(1, sheet.getLastRowNum());
-      assertEquals("公开标题", cell(sheet, 1, 0));
-      assertEquals("脱敏摘要", cell(sheet, 1, 9));
+      assertEquals("改进建议100", cell(sheet, 1, 0));
+      assertEquals("完整工单", cell(sheet, 1, 9));
     }
     assertEquals(0, rowCount(export.publications(20L, "B", "", "", "")));
     assertEquals(0, rowCount(export.publications(20L, "", "不存在", "", "")));
     assertEquals(0, rowCount(export.publications(20L, "", "", "2000-01-01", "2000-12-31")));
-    assertEquals(1, rowCount(export.publications(20L, "A", "公开", "2000-01-01", "2099-12-31")));
+    assertEquals(1, rowCount(export.publications(20L, "A", "改进建议", "2000-01-01", "2099-12-31")));
     workflow.publish(id, body("published", false, "version", 1), 1L);
     assertEquals(0, rowCount(export.publications(20L, "", "", "", "")));
   }
@@ -1592,14 +1596,14 @@ class DemandWorkflowTest {
   }
 
   @Test
-  void publicationIsReviewedSnapshotAndCanBeWithdrawn() {
+  void publishedFullTicketIsReadableAndHidesInternalMessages() {
     String id = create(100, 10L, false);
     assignTo(id, 30);
     outcome(id, "ACCEPTED", "PLANNED", "准备实施", "");
     workflow.reply(id, "REPLY", "正式回复", 30L);
-    Map<String, Object> p =
-        body(
-            "published", true, "version", 0, "title", "公开标题", "summary", "脱敏摘要", "content", "正式说明");
+    workflow.reply(id, "NOTE", "内部备注", 30L);
+    workflow.reply(id, "DRAFT", "内部草稿", 30L);
+    Map<String, Object> p = body("published", true, "version", 0);
     assertThrows(BaseException.class, () -> workflow.publish(id, p, 30L));
     workflow.publish(id, p, 1L);
     Map<String, Object> publicRow = workflow.publications(20L, false).get(0);
@@ -1607,21 +1611,95 @@ class DemandWorkflowTest {
     assertEquals("需求征集", publicRow.get("formName"));
     assertEquals("人员10", publicRow.get("submitterName"));
     assertEquals("人员30", publicRow.get("handlerName"));
+    assertEquals("FULL", publicRow.get("mode"));
+    assertEquals(id, publicRow.get("demandId"));
+    assertEquals("改进建议100", publicRow.get("title"));
     assertNotNull(publicRow.get("createTime"));
     String publicationId = publicRow.get("id").toString();
     assertEquals(1L, access.capabilities(20L).get("publicationUnread"));
     outcome(id, "ACCEPTED", "COMPLETED", "实施完成", "私有完成记录");
+    // 完整工单实时展示，不冻结发布时的快照。
     Map<String, Object> published = workflow.publication(publicationId, 20L);
-    assertEquals("PLANNED", published.get("progress"));
+    assertEquals("FULL", published.get("mode"));
+    assertEquals(id, published.get("demandId"));
     assertEquals("需求征集", published.get("formName"));
     assertFalse(published.containsKey("formKey"));
-    assertFalse(published.containsKey("originalData"));
-    assertFalse(published.containsKey("messages"));
+    assertFalse(published.containsKey("content"));
+    Map<String, Object> detail = workflow.detail(id, 20L, null);
+    assertTrue(detail.containsKey("originalData"));
+    assertFalse(flag(detail.get("canViewTable")));
+    assertTrue(detail.containsKey("approvalSteps"));
+    List<String> kinds = new ArrayList<>();
+    for (Object item : (List<?>) detail.get("messages"))
+      kinds.add(String.valueOf(((Map<?, ?>) item).get("kind")));
+    assertTrue(kinds.contains("REPLY"));
+    assertFalse(kinds.contains("NOTE"));
+    assertFalse(kinds.contains("DRAFT"));
+    assertFalse(kinds.contains("AUDIT"));
     workflow.read("PUBLICATION", publicationId, 1, 20L);
     assertEquals(0L, access.capabilities(20L).get("publicationUnread"));
     workflow.publish(id, body("published", false, "version", 1), 1L);
     assertTrue(workflow.publications(20L, false).isEmpty());
     assertThrows(BaseException.class, () -> workflow.publication(publicationId, 20L));
+    assertThrows(BaseException.class, () -> workflow.detail(id, 20L, null));
+  }
+
+  @Test
+  void briefPublicationKeepsSnapshotAndDoesNotOpenTicket() {
+    String id = create(100, 10L, false);
+    assignTo(id, 30);
+    outcome(id, "ACCEPTED", "PLANNED", "准备实施", "");
+    workflow.publish(
+        id,
+        body(
+            "published", true, "version", 0, "mode", "BRIEF",
+            "title", "简要标题", "summary", "简要摘要", "content", "简要正文"),
+        1L);
+    assertEquals(
+        "BRIEF",
+        store.one("SELECT mode FROM rm_demand_publication WHERE demand_id=?", id).get("mode"));
+    Map<String, Object> row = workflow.publications(20L, false).get(0);
+    assertEquals("BRIEF", row.get("mode"));
+    assertEquals("简要标题", row.get("title"));
+    Map<String, Object> published = workflow.publication(row.get("id").toString(), 20L);
+    assertEquals("BRIEF", published.get("mode"));
+    assertEquals("简要摘要", published.get("summary"));
+    assertEquals("简要正文", published.get("content"));
+    // 简要公示不公开完整工单。
+    assertThrows(BaseException.class, () -> workflow.detail(id, 20L, null));
+    String blank = create(101, 10L, false);
+    assertThrows(
+        BaseException.class,
+        () ->
+            workflow.publish(
+                blank,
+                body("published", true, "version", 0, "mode", "BRIEF", "title", "", "content", ""),
+                1L));
+  }
+
+  @Test
+  void publicationBriefFeedsWholeTicketAndSkipsInternalNotes() {
+    String id = create(100, 10L, false);
+    assignTo(id, 30);
+    outcome(id, "ACCEPTED", "PLANNED", "采纳说明", "");
+    workflow.reply(id, "REPLY", "正式回复内容", 30L);
+    workflow.reply(id, "NOTE", "内部备注不应出现", 30L);
+    workflow.reply(id, "DRAFT", "草稿不应出现", 30L);
+    when(fields.listFormFields("A"))
+        .thenReturn(
+            Arrays.asList(
+                new FormFieldVO("title", "需求标题", "INPUT"),
+                new FormFieldVO("content", "需求内容", "TEXTAREA")));
+    String input = brief.input(id, 50L);
+    assertTrue(input.contains("改进建议100"));
+    assertTrue(input.contains("需求标题"));
+    assertTrue(input.contains("正式回复内容"));
+    assertTrue(input.contains("采纳说明"));
+    assertTrue(input.contains("经办人"));
+    assertFalse(input.contains("内部备注不应出现"));
+    assertFalse(input.contains("草稿不应出现"));
+    assertFalse(input.contains("storage.test"));
+    assertThrows(BaseException.class, () -> brief.input(id, 30L));
   }
 
   @Test
@@ -1649,13 +1727,14 @@ class DemandWorkflowTest {
     assertEquals(1, workflow.publications(50L, true).size());
     assertEquals(Boolean.TRUE, workflow.publications(50L, true).get(0).get("archived"));
     assertEquals(0L, access.capabilities(20L).get("publicationUnread"));
-    assertEquals(0L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    // 归档只影响公示可见性，未办结需求仍在待办。
+    assertEquals(1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
 
     long archivedVersion = number(workflow.publications(50L, true).get(0).get("version"));
     workflow.archivePublication(
         publicationId, body("archived", false, "version", archivedVersion), 1L);
     assertEquals(1, workflow.publications(20L, false).size());
-    assertEquals(0L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
 
     long restoredVersion = number(workflow.publications(20L, false).get(0).get("version"));
     workflow.deletePublication(publicationId, body("version", restoredVersion), 1L);
@@ -2233,7 +2312,16 @@ class DemandWorkflowTest {
     org.springframework.test.web.servlet.MockMvc mvc =
         org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
                 new DemandController(
-                    access, forms, workflow, export, departments, notices, required, approval, store))
+                    access,
+                    forms,
+                    workflow,
+                    export,
+                    departments,
+                    notices,
+                    required,
+                    approval,
+                    brief,
+                    store))
             .setControllerAdvice(new com.tduck.cloud.api.exception.BaseExceptionHandler())
             .addInterceptors(
                 new com.tduck.cloud.api.web.interceptor.AuthorizationInterceptor(jwt, sessions),
