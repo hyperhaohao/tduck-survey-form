@@ -1,6 +1,6 @@
 # 237 瑞玛问卷新环境部署说明
 
-**237（`ai-server`）当前部署 2026-12-06 单据管理员录入、批量导入与核对预览必填版本：JAR `f36c000a…`、镜像 `sha256:eb778330…`；静态 160 个文件、`index.html` `aad49fd6…`。** 内网入口 `http://192.168.1.237:18000`；外网 `http://wanghao.yun:93`（路由器公网端口 93 已映射并验证）。
+**237（`ai-server`）当前部署 2026-12-15 需求闭环合并版本（查看权限、完整工单与简要公示、经办历史与时限、必填统计与提醒、主管默认查看、显示列命名等）：JAR `0b165299…`、镜像 `sha256:be34dbc7…`；静态 162 个文件、`index.html` `414944ae…`。** 内网入口 `http://192.168.1.237:18000`；外网 `http://wanghao.yun:93`（路由器公网端口 93 已映射并验证）。
 
 ## 目录
 
@@ -34,7 +34,7 @@
 
 ### 2.1 增量迁移清单
 
-按部署顺序执行；237 已 applied 至第 19 项，第 20 项随下次部署执行。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
+按部署顺序执行；237 已 applied 至第 24 项（2026-12-15）。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
 
 | 顺序 | 文件 | 用途 |
 |---|---|---|
@@ -58,6 +58,10 @@
 | 18 | `ruima-demand-migration-20261127-required-backfill.sql` | 必填回填（可重复） |
 | 19 | `ruima-demand-migration-20261128-column-config.sql` | 按收集单列配置 |
 | 20 | `ruima-demand-migration-20261210-publication-mode.sql` | 公示方式（完整工单/简要公示） |
+| 21 | `ruima-demand-migration-20261210-view-scope.sql` | 单据查看权限（本部门/全部）与需求部门标识快照 |
+| 22 | `ruima-demand-migration-20261211-handler-deadline.sql` | 经办人处理时限、催办、延期与到期索引 |
+| 23 | `ruima-demand-migration-20261211-handler-history.sql` | 经办历史表与当前经办人回填 |
+| 24 | `ruima-demand-migration-20261213-assign-push.sql` | 分派事件钉钉工作通知默认开启 |
 
 - 2026-12-10 公示改为公开完整工单：部署时先执行第 20 项迁移，再更新后端与前端；Nginx 需在通用 `/demand-api` 正则之前插入 `location ~ ^/demand-api/requests/[^/]+/publication/brief$`（`proxy_buffering off`、`proxy_http_version 1.1`、`proxy_read_timeout 600s`），模板已同步 `deploy/237/nginx.conf`。本次尚未部署。
 
@@ -119,6 +123,7 @@
 - 2026-12-04 附件缩略图、点击下载与导出附件列（前后端一起部署，无迁移）：JAR `dc63f924c4c197c3af0662dfd64dcc2270b16f24003917e1167ef10e0db373a8`，应用镜像 `d81a3e89…` → `sha256:6ae9dd3cfbfecfcc59cb92702edd2f0f35458cc34573f9ec7481e33c5bf356cb`，旧镜像保留 `ruima/survey:pre-attachment-ui-20261204-152051`；静态 157 个文件，`index.html` `483c3854…` → `e894cf6b5513ab0adc32b205e058256fae38bcbcc587b79b16e5f753b2d85f42`；备份 `/data/apps/ruima-survey/backups/attachment-ui-20261204-152051`（旧 JAR、镜像 ID、静态包），报告 `reports/attachment-ui-20261204-152051.json`。13 个页面 200，app healthy；维护账号登录、capabilities、`admin/forms`、`scope=approval`、`notices` 正常；线上 bundle 含 `attachment-thumb`；导出 xlsx 含「附件」表头；未登录附件接口返回业务 `code=403`；限流实测 `10.255.255.1` 第 121 次业务码 429、`10.255.255.2` 首次 403；数据计数一致（demands 12、forms 8、users 105、fm_user_form 10）。237 无已上传附件（`fm_user_form_data` 含 `/u/` 为 0），真实附件缩略图、下载与预览已在 240 浏览器验收及单元测试覆盖。首次部署因按 HTTP 状态判断业务码（后端业务异常统一 HTTP 200 + JSON `code`）而误判并自动回滚，修正探针后重试成功；其他容器未重启；代码已本地提交（后端 `fad063d`、前端 `43806a5`），未推送。
 
 - 2026-12-06 单据管理员录入、批量导入与核对预览必填（前后端一起部署，无迁移）：JAR `f36c000a66b00d7904e70bdb07e4ea05b044d817aafb9fc804868ceefc5ef4cf`，应用镜像 `6ae9dd3c…` → `sha256:eb7783306e658bedc4877ad906c94c4c9a0de8ce2f92148bbca0fd8ceed3ead8`，旧镜像保留 `ruima/survey:pre-entry-20261206-005932`；静态 160 个文件，`index.html` `e894cf6b…` → `aad49fd6…`；备份 `/data/apps/ruima-survey/backups/entry-20261206-005932`，报告 `reports/entry-20261206-005932.json`。14 个页面 200，app healthy，运行时 JAR 与产物一致；维护账号能力 `global/formManage/org` 正常。录入只读冒烟（`D5zmF3Hq` 质量提升建议表）：schema 8 题（8 可录入、6 可批量），空行预览 `valid=false` 且 `missing` 为 5 个必填标签，按选项与文本补齐后 `valid=true`、`missing` 为空；模板 5,507 字节，表头与 `xl/sharedStrings.xml` 一致，`sheet1.xml` 含 `dataValidation`；填报人搜索 105 人。1024×768 真实浏览器：粘贴 2 行后 1 行“待补充”且复选框禁用、展开列出 5 条“请填写”，第 2 行“待导入”并默认勾选，确认按钮显示“确认导入（1 条）”；编辑第 2 行时“机械/电气”两项均选中；操作列按钮与相邻文本中心差 0.25px；页面错误与失败请求 0，未执行导入。数据计数前后一致（demands 13、forms 8、users 105、fm_user_form 10、fm_user_form_data 28、notices 29、publications 0、ACL 34、部门 ACL 1）。前两次尝试分别因模板表头误按 `sheet1.xml` 校验、报告字段作用域错误触发自动回滚，应用与数据均已恢复旧版，第三次成功；其他容器未重启；代码已提交并推送（后端 `a7b6209`、前端 `8155df0`）。
+- 2026-12-15 需求闭环合并部署（前后端一起，服务器 UTC 记录 `2026-12-14 17:23`）：将 2026-12-10 至 2026-12-15 已在 240 验证的全部需求闭环改动发布到 237。执行第 20–24 项迁移（逐列/逐表/逐索引存在性检查，全部 applied）：`rm_demand_publication.mode` 存量 5 条全为 `FULL`；`rm_demand.department_keys` 回填后 18 条中 17 条有值（1 条无有效部门保持空）；`rm_demand_handler_history` 建表并回填 7 行，等于当前有经办人的需求数 7、无缺失；`rm_demand_push_setting` 由 2 行增至 3 行，`event.ASSIGN.work=true`（237 已配置钉钉运行时，分派事件将按新默认发送钉钉工作通知，可在 `/demand/dingtalk` 关闭）。Nginx 在通用 `/demand-api` 正则前插入简要公示 SSE location 并 `nginx -t`、reload；其他 vhost 未改。JAR SHA256 `0b1652992ea07726b617c707c3ad41fb3702f8d0d36f7866ac02153ec9eff584`（240 验证版，后端 218 项测试通过）；应用镜像 `sha256:eb778330…` → `sha256:be34dbc780acab56a46a4d055f8d59c26df42ce8ca78acd513720279d9c1ba8c`，旧镜像保留 `ruima/survey:pre-closedloop-20261214-171309`；静态 162 个文件（web 包 `ae226754…`），`index.html` `aad49fd6…` → `414944ae1327abc27640b86db69b7503384cba6f9e617d75334840476fae412d`，先非入口资源、最后原子替换 `index.html`，逐个 SHA256 校验通过。备份 `backups/closedloop-20261214-171309`（旧 JAR、旧镜像 ID、旧静态包、旧 Nginx 配置、全库 dump，0700/0600），报告 `reports/closedloop-20261214-171309.json`。验证：app healthy，运行时 JAR 哈希一致；15 个页面 200，HTTP 返回 `/` 哈希与 `414944ae…` 一致，marker 资源 `js/chunk-442d583f.15ab3c90.js` 200；`capabilities` 含 `formSort=true`；`scope=involved` 10、`pending` 10、`handled` 0、`scope=ledger` 18、公示 5、admin/forms 5；5 个已配置收集单 `column-config` 均 `title` 首列且含 `defaultLabel`；5 个收集单 `required-members` 返回 200（237 当前必填成员 0 人）；`POST /demand-api/requests/nonexistent/publication/brief` 返回业务码 401（非 404），未登录删除需求返回 401；部署前后既有业务表计数一致（demands 18、forms 8、users 105、fm_user_form 10、fm_user_form_data 38、notices 596、publications 5、acl 37、acl_dept 1、permission 9、user_dept 118、dept 15、required 0、identity 105、approval_step 11、approval_approver 14），仅 `ruima-survey-app-1` 重启，db 与其他容器未变，compose/secrets/runtime 与其他 vhost 哈希不变。生产未写入合成数据；真实账号浏览器点击、真实中文输入法与钉钉实际推送由 240 验收及单元测试覆盖，本次未在 237 人工验证。代码已提交并推送（后端 `fd05edf`、前端 `15396e2`，`origin/haoX/tduck-demand-loop`）。
 
 ## 五、外网映射与验证
 
