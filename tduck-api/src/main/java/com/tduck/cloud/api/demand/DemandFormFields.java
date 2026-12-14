@@ -262,6 +262,57 @@ public class DemandFormFields {
     return "需求反馈";
   }
 
+  /**
+   * 列表“需求”列摘要：优先多行文本，其次前两项可读问答。 不改变 title，也不受用户显示列配置影响。
+   */
+  public String overview(List<FormFieldVO> fields, Map<String, Object> data) {
+    if (fields == null || fields.isEmpty() || data == null) return "";
+    String longText = "";
+    List<String> pairs = new ArrayList<>();
+    for (FormFieldVO field : fields) {
+      if (field == null || isDepartmentField(field)) continue;
+      String type = field.getType() == null ? "" : field.getType().trim().toUpperCase(Locale.ROOT);
+      if (!isOverviewText(type) && !isOverviewChoice(type)) continue;
+      String label = plain(field.getLabel());
+      if (label.contains("标题") || label.contains("主题") || label.contains("事项")) continue;
+      String value = displayValue(field, data).trim();
+      if (value.isEmpty()) continue;
+      if ("TEXTAREA".equals(type)) {
+        if (longText.isEmpty()) longText = normalizeSummary(value, 80);
+        continue;
+      }
+      if (isOverviewText(type) && value.length() >= 20 && longText.isEmpty()) {
+        longText = normalizeSummary(value, 80);
+        continue;
+      }
+      if (pairs.size() < 2 && isOverviewChoice(type))
+        pairs.add(summaryLabel(label) + "：" + normalizeSummary(value, 40));
+    }
+    if (!longText.isEmpty()) return longText;
+    return normalizeSummary(String.join("；", pairs), 120);
+  }
+
+  private boolean isOverviewText(String type) {
+    return "TEXTAREA".equals(type) || "INPUT".equals(type) || "PHONE_VERIFICATION".equals(type);
+  }
+
+  private boolean isOverviewChoice(String type) {
+    return Arrays.asList(
+            "RADIO", "CHECKBOX", "SELECT", "CASCADER", "IMAGE_SELECT", "SORT", "SLIDER", "RATE",
+            "DATE", "DATE_RANGE", "PROVINCE_CITY", "RESERVE_DAY", "RESERVE_TIME_RANGE")
+        .contains(type);
+  }
+
+  private String summaryLabel(String label) {
+    String text = plain(label).trim().replaceAll("[\\s？?：:，,。；;]+$", "");
+    return text.length() > 12 ? text.substring(0, 12) + "…" : text;
+  }
+
+  private String normalizeSummary(String value, int max) {
+    String text = value == null ? "" : value.replaceAll("\\s+", " ").trim();
+    return text.length() > max ? text.substring(0, max) + "…" : text;
+  }
+
   private String clipTitle(String value) {
     String text = value == null ? "" : value.trim();
     if (text.isEmpty()) return "需求反馈";

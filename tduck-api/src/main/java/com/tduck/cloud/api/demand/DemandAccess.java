@@ -142,7 +142,33 @@ public class DemandAccess {
           row.get("viewScope"),
           expandDepartments(
               departmentPaths, Collections.singleton(String.valueOf(row.get("deptKey")))));
+    addApprovalLeaderViews(grants, userId, departmentPaths);
     return grants;
+  }
+  /** 启用主管审批的收集单：主管部门默认只读查看本部门及下级部门提交的需求。 */
+  private void addApprovalLeaderViews(
+      DemandGrants grants, Long userId, Map<String, String> departmentPaths) {
+    List<Map<String, Object>> rows =
+        store.rows(
+            "SELECT c.form_key,d.dept_key FROM rm_demand_form c "
+                + "JOIN fm_user_form f ON f.form_key=c.form_key AND f.is_deleted=FALSE "
+                + "JOIN rm_demand_dept d ON d.active=TRUE "
+                + "WHERE (c.requires_leader_approval=TRUE "
+                + "OR UPPER(TRIM(COALESCE(c.approval_mode,''))) IN ('DIRECT','HIERARCHY')) "
+                + "AND (d.leader_id=? "
+                + "OR EXISTS(SELECT 1 FROM rm_demand_dept_leader l WHERE l.dept_key=d.dept_key AND l.user_id=?))",
+            userId,
+            userId);
+    if (rows.isEmpty()) return;
+    Map<String, Set<String>> formDepartments = new LinkedHashMap<>();
+    for (Map<String, Object> row : rows) {
+      String formKey = String.valueOf(row.get("formKey"));
+      String deptKey = String.valueOf(row.get("deptKey"));
+      formDepartments.computeIfAbsent(formKey, key -> new LinkedHashSet<>()).add(deptKey);
+    }
+    for (Map.Entry<String, Set<String>> entry : formDepartments.entrySet())
+      grants.addViewDept(
+          entry.getKey(), expandDepartments(departmentPaths, entry.getValue()));
   }
   /** 合并查看范围：全部或指定部门树。 */
   private void addView(
@@ -198,8 +224,21 @@ public class DemandAccess {
     DemandGrants grants = effectiveGrants(userId);
     return grants.canHandle(key) || grants.canManage(key);
   }
-  /** 需求台账准入：单据管理者或任一查看授权。 */
+  /** 需求台账准入：单据管理者、经办人或任一查看授权。 */
   public boolean ledger(Long userId) {
+    if (globalAdmin(userId)) return true;
+    if (userId == null || !enabled()) return false;
+    if (capability(userId, DemandPermissions.FORM_MANAGE)
+        || capability(userId, DemandPermissions.ORG)) return true;
+    return effectiveGrants(userId).anyRead();
+  }
+  /** 要求需求台账准入。 */
+  public void requireLedger(Long userId) {
+    requireEnabled();
+    if (!ledger(userId)) throw new BaseException("仅获授权查看需求的用户可执行此操作", 403);
+  }
+  /** 仅管理或查看授权的旧总表准入：经办权限不再单独放开。 */
+  public boolean managedLedger(Long userId) {
     if (globalAdmin(userId)) return true;
     if (userId == null || !enabled()) return false;
     if (capability(userId, DemandPermissions.FORM_MANAGE)
@@ -207,10 +246,10 @@ public class DemandAccess {
     DemandGrants grants = effectiveGrants(userId);
     return grants.anyManage() || grants.anyView();
   }
-  /** 要求需求台账准入。 */
-  public void requireLedger(Long userId) {
+  /** 要求旧总表准入。 */
+  public void requireManagedLedger(Long userId) {
     requireEnabled();
-    if (!ledger(userId)) throw new BaseException("仅获授权查看需求的用户可执行此操作", 403);
+    if (!managedLedger(userId)) throw new BaseException("仅获授权查看需求的用户可执行此操作", 403);
   }
   /** 是否可只读查看指定需求：总表权限或查看授权覆盖其部门快照。 */
   public boolean canView(String key, Object departmentKeys, Long userId) {
@@ -354,11 +393,13 @@ public class DemandAccess {
       m.put("documentAccess", false);
       m.put("formManage", false);
       m.put("org", false);
+      m.put("formSort", false);
       m.put("userManage", false);
       m.put("global", false);
       m.put("handler", false);
       m.put("manage", false);
       m.put("viewAny", false);
+      m.put("ledger", false);
       m.put("granted", Collections.emptyList());
       m.put("permissionApi", true);
       m.put("noticeUnread", 0);
@@ -372,17 +413,20 @@ public class DemandAccess {
         global ? DemandPermissions.GRANTABLE : permissions.granted(userId);
     boolean formManage = global || platform.contains(DemandPermissions.FORM_MANAGE);
     boolean org = global || platform.contains(DemandPermissions.ORG);
+    boolean formSort = global || platform.contains(DemandPermissions.FORM_SORT);
     boolean userManage = global || platform.contains(DemandPermissions.USER_MANAGE);
     boolean documentAccess = formManage || org || grants.anyManage();
     m.put("admin", documentAccess);
     m.put("documentAccess", documentAccess);
     m.put("formManage", formManage);
     m.put("org", org);
+    m.put("formSort", formSort);
     m.put("userManage", userManage);
     m.put("global", global);
     m.put("handler", grants.anyHandle());
     m.put("manage", global || grants.anyManage());
     m.put("viewAny", grants.anyView());
+    m.put("ledger", ledger(userId));
     m.put("granted", new ArrayList<>(platform));
     m.put("permissionApi", true);
     m.put(
@@ -433,19 +477,15 @@ public class DemandAccess {
     m.put("noticeUnread", noticeUnread);
     long approvalPending = 0;
     try {
-      StringBuilder approvalSql =
-          new StringBuilder(
-              "SELECT COUNT(*) FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key AND f.is_deleted=FALSE"
-                  + " WHERE d.approval_status='PENDING' AND (EXISTS(SELECT 1 FROM rm_demand_approval_step s "
-                  + "JOIN rm_demand_approval_approver a ON a.step_id=s.id WHERE s.demand_id=d.id "
-                  + "AND s.status='PENDING' AND a.user_id=?) OR (d.approval_leader_id=? AND "
-                  + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)) OR ");
+      // 与 scope=approval 列表共用同一条件，避免角标与列表口径漂移。
       List<Object> approvalArgs = new ArrayList<>();
-      approvalArgs.add(userId);
-      approvalArgs.add(userId);
-      DemandScope.currentLeader(approvalSql, approvalArgs, "d", userId);
-      approvalSql.append(')');
-      approvalPending = store.count(approvalSql.toString(), approvalArgs.toArray());
+      StringBuilder approvalWhere = new StringBuilder(" WHERE f.is_deleted=FALSE ");
+      DemandScope.apply("approval", userId, global, grants, approvalWhere, approvalArgs);
+      approvalPending =
+          store.count(
+              "SELECT COUNT(*) FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key"
+                  + approvalWhere,
+              approvalArgs.toArray());
     } catch (org.springframework.dao.DataAccessException error) {
       log.warn("审批字段尚未就绪，暂不返回待审批数");
     }

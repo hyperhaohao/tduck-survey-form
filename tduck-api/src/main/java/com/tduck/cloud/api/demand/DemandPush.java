@@ -669,7 +669,9 @@ public class DemandPush {
     for (String kind : new String[] {
       DemandNotices.APPROVAL, DemandNotices.REQUIRED, DemandNotices.APPROVAL_RESULT,
       DemandNotices.REPLY, DemandNotices.RESULT, DemandNotices.ASSIGN,
-      DemandNotices.FOLLOWUP, DemandNotices.NEW_DEMAND, DemandNotices.PUBLICATION
+      DemandNotices.FOLLOWUP, DemandNotices.NEW_DEMAND, DemandNotices.PUBLICATION,
+      DemandNotices.HANDLER_DUE, DemandNotices.HANDLER_OVERDUE, DemandNotices.HANDLER_URGE,
+      DemandNotices.EXTENSION, DemandNotices.EXTENSION_RESULT
     }) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("work", settings.channel(kind, WORK));

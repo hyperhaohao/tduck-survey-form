@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS rm_demand_form (
  round_start_time TIMESTAMP NULL, round_end_time TIMESTAMP NULL,
  reminder_mode VARCHAR(16) NOT NULL DEFAULT 'DEFAULT', require_members BOOLEAN NOT NULL DEFAULT FALSE,
  requires_leader_approval BOOLEAN NOT NULL DEFAULT FALSE, approval_mode VARCHAR(16) NOT NULL DEFAULT 'NONE',
- column_config TEXT NULL
+ column_config TEXT NULL, handle_days INT NULL, due_warn_hours INT NOT NULL DEFAULT 24,
+ handle_reminder_mode VARCHAR(16) NOT NULL DEFAULT 'DEFAULT'
 );
 CREATE TABLE IF NOT EXISTS rm_demand_acl (
  form_key VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, can_fill BOOLEAN NOT NULL DEFAULT FALSE,
@@ -62,11 +63,17 @@ CREATE TABLE IF NOT EXISTS rm_demand (
  approval_status VARCHAR(16) NOT NULL DEFAULT 'NONE', approval_leader_id BIGINT NULL,
  approval_comment VARCHAR(2000) NULL, approval_at TIMESTAMP NULL,
  approval_mode VARCHAR(16) NOT NULL DEFAULT 'NONE', approval_step INT NOT NULL DEFAULT 0,
+ due_at TIMESTAMP NULL, due_warn_at TIMESTAMP NULL, due_set_by BIGINT NULL, due_set_at TIMESTAMP NULL,
+ extension_status VARCHAR(16) NOT NULL DEFAULT 'NONE', extension_due_at TIMESTAMP NULL,
+ extension_reason VARCHAR(2000) NULL, extension_apply_at TIMESTAMP NULL,
+ extension_decided_by BIGINT NULL, extension_decided_at TIMESTAMP NULL, extension_comment VARCHAR(2000) NULL,
+ urge_count INT NOT NULL DEFAULT 0, urged_at TIMESTAMP NULL,
  create_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  update_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX idx_rm_demand_submitter ON rm_demand(submitter_id,create_time);
 CREATE INDEX idx_rm_demand_handler ON rm_demand(handler_id,decision,progress);
+CREATE INDEX idx_rm_demand_due ON rm_demand(due_at);
 CREATE INDEX idx_rm_demand_form ON rm_demand(form_key,create_time);
 CREATE TABLE IF NOT EXISTS rm_demand_approval_step (
  id VARCHAR(36) PRIMARY KEY, demand_id VARCHAR(36) NOT NULL, step_no INT NOT NULL,
@@ -87,6 +94,13 @@ CREATE TABLE IF NOT EXISTS rm_demand_message (
  create_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX idx_rm_message_demand ON rm_demand_message(demand_id,create_time);
+CREATE TABLE IF NOT EXISTS rm_demand_handler_history (
+ id BIGINT NOT NULL AUTO_INCREMENT, demand_id VARCHAR(36) NOT NULL, handler_id BIGINT NOT NULL,
+ assigned_by BIGINT NULL, assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(id)
+);
+CREATE INDEX idx_rm_handler_history_demand ON rm_demand_handler_history(demand_id,handler_id);
+CREATE INDEX idx_rm_handler_history_handler ON rm_demand_handler_history(handler_id);
 CREATE TABLE IF NOT EXISTS rm_demand_read (
  user_id BIGINT NOT NULL, object_type VARCHAR(16) NOT NULL, object_id VARCHAR(36) NOT NULL,
  seen_version BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(user_id,object_type,object_id)

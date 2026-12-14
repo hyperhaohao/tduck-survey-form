@@ -96,6 +96,15 @@ public class DemandController {
     required.save(key, body, user(r));
     return Result.success();
   }
+  /** 手动提醒本轮未提交的必填人；不传 userIds 时提醒全部未提交成员。 */
+  @PostMapping("/admin/forms/{key}/required-members/remind")
+  public Result<?> remindRequired(
+      @PathVariable String key,
+      @RequestBody(required = false) Map<String, Object> body,
+      HttpServletRequest r) {
+    return Result.success(
+        required.remind(key, body == null ? new LinkedHashMap<>() : body, user(r)));
+  }
   /** 手工开启下一轮。 */
   @PostMapping("/admin/forms/{key}/round/next")
   public Result<?> nextRound(
@@ -273,6 +282,8 @@ public class DemandController {
       @RequestParam(defaultValue = "") String handlerId,
       @RequestParam(defaultValue = "") String submitStart,
       @RequestParam(defaultValue = "") String submitEnd,
+      @RequestParam(defaultValue = "") String dueStatus,
+      @RequestParam(defaultValue = "") String view,
       @RequestParam(defaultValue = "1") int page,
       @RequestParam(defaultValue = "20") int size,
       HttpServletRequest r) {
@@ -288,6 +299,8 @@ public class DemandController {
             handlerId,
             submitStart,
             submitEnd,
+            dueStatus,
+            view,
             page,
             size));
   }
@@ -309,6 +322,8 @@ public class DemandController {
       @RequestParam(defaultValue = "") String handlerId,
       @RequestParam(defaultValue = "") String submitStart,
       @RequestParam(defaultValue = "") String submitEnd,
+      @RequestParam(defaultValue = "") String dueStatus,
+      @RequestParam(defaultValue = "") String view,
       HttpServletRequest r) {
     DemandExport.ExportFile file =
         export.requests(
@@ -321,13 +336,17 @@ public class DemandController {
             formKey,
             handlerId,
             submitStart,
-            submitEnd);
+            submitEnd,
+            dueStatus,
+            view);
     String name =
         "pending".equals(scope)
             ? "待我处理"
             : "handled".equals(scope)
                 ? "我经办的"
-                : ("table".equals(scope) || "managed".equals(scope)) ? "需求总表" : "我的需求";
+                : "involved".equals(scope)
+                    ? "我参与的"
+                    : ("table".equals(scope) || "managed".equals(scope)) ? "需求总表" : "我的需求";
     return xlsx(file, name);
   }
   /** 导出当前筛选条件下可见的公示。 */
@@ -372,10 +391,45 @@ public class DemandController {
     approval.decide(id, body, user(r));
     return Result.success();
   }
-  /** 分派或改派。 */
+  /** 分派或改派，可同时指定处理时限。 */
   @PostMapping("/requests/{id}/assign")
   public Result<?> assign(      @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
-    workflow.assign(id, number(body.get("handlerId")), number(body.get("revision")), user(r));
+    workflow.assign(
+        id,
+        number(body.get("handlerId")),
+        body.get("dueAt"),
+        number(body.get("revision")),
+        user(r));
+    return Result.success();
+  }
+  /** 单据管理员催办经办人。 */
+  @PostMapping("/requests/{id}/urge")
+  public Result<?> urge(
+      @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
+    workflow.urge(id, body.get("message") == null ? null : body.get("message").toString(), user(r));
+    return Result.success();
+  }
+  /** 经办人本人申请延期。 */
+  @PostMapping("/requests/{id}/extension")
+  public Result<?> applyExtension(
+      @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
+    workflow.applyExtension(
+        id,
+        body.get("dueAt"),
+        body.get("reason") == null ? null : body.get("reason").toString(),
+        user(r));
+    return Result.success();
+  }
+  /** 单据管理员审批延期。 */
+  @PostMapping("/requests/{id}/extension/decision")
+  public Result<?> decideExtension(
+      @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
+    workflow.decideExtension(
+        id,
+        flag(body.get("approve")),
+        body.get("comment") == null ? null : body.get("comment").toString(),
+        number(body.get("revision")),
+        user(r));
     return Result.success();
   }
   /** 经办人填写采纳结果与实施进度。 */
@@ -385,7 +439,7 @@ public class DemandController {
     workflow.outcome(id, body, user(r));
     return Result.success();
   }
-  /** 单据管理员或全局管理员删除需求，原答卷保留。 */
+  /** 仅系统管理员删除需求，原答卷保留。 */
   @PostMapping("/requests/{id}/delete")
   public Result<?> deleteDemand(
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
@@ -469,7 +523,7 @@ public class DemandController {
     return Result.success(
         workflow.skipPublication(id, number(body.get("revision")), user(r)));
   }
-  /** 单据管理员归档、恢复或删除公示。 */
+  /** 单据管理员归档或恢复公示；删除仅限系统管理员。 */
   @PostMapping("/publications/{id}/archive")
   public Result<?> archivePublication(
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {

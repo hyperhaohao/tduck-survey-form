@@ -29,8 +29,14 @@ public class DemandNotices {
   public static final String ASSIGN = "ASSIGN";
   public static final String FOLLOWUP = "FOLLOWUP";
   public static final String REQUIRED = "REQUIRED";
+  public static final String REQUIRED_MANUAL = "REQUIRED_MANUAL";
   public static final String APPROVAL = "APPROVAL";
   public static final String APPROVAL_RESULT = "APPROVAL_RESULT";
+  public static final String HANDLER_DUE = "HANDLER_DUE";
+  public static final String HANDLER_OVERDUE = "HANDLER_OVERDUE";
+  public static final String HANDLER_URGE = "HANDLER_URGE";
+  public static final String EXTENSION = "EXTENSION";
+  public static final String EXTENSION_RESULT = "EXTENSION_RESULT";
 
   private final DemandStore store;
   private final DemandAccess access;
@@ -355,13 +361,27 @@ public class DemandNotices {
     notifySubmitter(demand, RESULT, "处理结果更新", text + " · " + str(demand.get("title")));
   }
 
-  /** 分派：通知新经办人。 */
+  /** 分派：通知新经办人；消息附带本次处理时限，便于经办人直接看到期限。 */
   @Transactional
-  public void assign(Map<String, Object> demand, Long handlerId, Long operator) {
+  public boolean assign(
+      Map<String, Object> demand, Long handlerId, Long operator, Timestamp dueAt) {
     try {
-      if (handlerId == null || handlerId.equals(operator)) return;
-      if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) == 0)
-        return;
+      if (handlerId == null || handlerId.equals(operator)) return false;
+      if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) == 0) {
+        log.info("跳过分派提醒：经办人 {} 不存在或已停用，需求 {}", handlerId, demand.get("id"));
+        return false;
+      }
+      Map<String, Object> form =
+          store.one("SELECT name FROM fm_user_form WHERE form_key=?", str(demand.get("formKey")));
+      String formName =
+          form == null || form.get("name") == null ? "需求收集" : form.get("name").toString();
+      String content =
+          "「"
+              + formName
+              + "」"
+              + str(demand.get("title"))
+              + "已分派给您"
+              + (dueAt == null ? "" : "，处理时限：" + timeText(dueAt));
       insert(
           handlerId,
           ASSIGN,
@@ -370,10 +390,17 @@ public class DemandNotices {
           null,
           null,
           "有新的需求分派给您",
-          clip(str(demand.get("title")), 1000));
+          clip(content, 1000));
+      return true;
     } catch (Exception error) {
       log.warn("分派消息失败：{}", demand.get("id"), error);
+      return false;
     }
+  }
+
+  /** 旧调用兼容：不附处理时限。 */
+  public boolean assign(Map<String, Object> demand, Long handlerId, Long operator) {
+    return assign(demand, handlerId, operator, null);
   }
 
   /** 填报者追问：通知经办人与全部单据管理员，排除追问人。 */
@@ -539,6 +566,204 @@ public class DemandNotices {
     }
   }
 
+  /** 管理员手动提醒必填人：同一用户、同一收集单、同一轮、同一天只提醒一次；钉钉推送沿用待填报提醒通道。 */
+  @Transactional
+  public boolean manualRequiredReminder(
+      Map<String, Object> form, Long userId, String formName, Timestamp endTime, Long operator) {
+    try {
+      if (form == null || userId == null) return false;
+      if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", userId) == 0)
+        return false;
+      String formKey = str(form.get("formKey"));
+      Long roundValue = number(form.get("roundNo"));
+      int roundNo = roundValue == null ? 0 : roundValue.intValue();
+      Timestamp dayStart =
+          Timestamp.from(LocalDate.now(zone()).atStartOfDay(zone()).toInstant());
+      if (store.count(
+              "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=? AND kind=? AND form_key=? AND round_no=? AND create_time>=?",
+              userId,
+              REQUIRED_MANUAL,
+              formKey,
+              roundNo,
+              dayStart)
+          > 0) return false;
+      String deadline =
+          endTime == null
+              ? ""
+              : endTime.toInstant().atZone(zone()).toLocalDateTime().toString().replace('T', ' ');
+      String actor = operator == null ? "单据管理员" : access.name(operator);
+      String title = "待填报提醒";
+      String content =
+          clip(
+              actor
+                  + "提醒您填报「"
+                  + formName
+                  + "」"
+                  + (deadline.isEmpty()
+                      ? "，您尚未提交，请及时填报。"
+                      : "，本轮需求征集将于 " + deadline + " 截止，您尚未提交，请及时填报。"),
+              1000);
+      insert(
+          userId,
+          REQUIRED_MANUAL,
+          REQUIRED,
+          formKey,
+          null,
+          null,
+          roundNo,
+          endTime,
+          title,
+          content);
+      return true;
+    } catch (Exception error) {
+      log.warn("手动待填报提醒失败：{}", form == null ? null : form.get("formKey"), error);
+      return false;
+    }
+  }
+
+  /** 经办人处理时限提醒：临期与超期各自按天去重，只发经办人本人。 */
+  @Transactional
+  public boolean deadlineReminder(
+      Map<String, Object> demand, Long handlerId, String kind, Timestamp dueAt, Timestamp now) {
+    try {
+      if (handlerId == null || dueAt == null || now == null) return false;
+      if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) == 0)
+        return false;
+      String demandId = str(demand.get("id"));
+      Timestamp dayStart = startOfDay(now);
+      if (store.count(
+              "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=? AND kind=? AND demand_id=? AND create_time>=?",
+              handlerId,
+              kind,
+              demandId,
+              dayStart)
+          > 0) return false;
+      String title = HANDLER_OVERDUE.equals(kind) ? "处理时限已超期" : "处理时限临期提醒";
+      String content =
+          "「"
+              + str(demand.get("title"))
+              + "」处理时限"
+              + (HANDLER_OVERDUE.equals(kind) ? "已于 " : "将于 ")
+              + timeText(dueAt)
+              + (HANDLER_OVERDUE.equals(kind) ? " 超期，请尽快处理。" : " 到期，请及时处理。");
+      insert(handlerId, kind, str(demand.get("formKey")), demandId, null, null, title, content);
+      return true;
+    } catch (Exception error) {
+      log.warn("处理时限提醒失败：{}", demand.get("id"), error);
+      return false;
+    }
+  }
+
+  /** 管理员催办经办人；同一需求每人每天只落一条消息。返回消息是否成功落库。 */
+  @Transactional
+  public boolean urge(Map<String, Object> demand, Long handlerId, Long operator, String message) {
+    try {
+      if (handlerId == null) return false;
+      if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) == 0)
+        return false;
+      String demandId = str(demand.get("id"));
+      String actor = operator == null ? "单据管理员" : access.name(operator);
+      String content =
+          actor
+              + "催办：「"
+              + str(demand.get("title"))
+              + "」"
+              + (demand.get("dueAt") == null ? "请尽快处理。" : "处理时限为 " + timeText(demand.get("dueAt")) + "，请尽快处理。");
+      if (message != null && !message.trim().isEmpty())
+        content = content + " 附言：" + clip(message.trim(), 500);
+      insert(
+          handlerId,
+          HANDLER_URGE,
+          str(demand.get("formKey")),
+          demandId,
+          null,
+          null,
+          "经办催办提醒",
+          clip(content, 1000));
+      return true;
+    } catch (Exception error) {
+      log.warn("催办消息失败：{}", demand.get("id"), error);
+      return false;
+    }
+  }
+
+  /** 经办人申请延期：通知本收集单全部单据管理员。 */
+  @Transactional
+  public void extensionRequest(
+      Map<String, Object> demand, Long handlerId, String reason, Timestamp from, Timestamp to) {
+    try {
+      String formKey = str(demand.get("formKey"));
+      String demandId = str(demand.get("id"));
+      String applicant = handlerId == null ? "经办人" : access.name(handlerId);
+      String content =
+          applicant
+              + "申请将「"
+              + str(demand.get("title"))
+              + "」处理时限由 "
+              + timeText(from)
+              + " 延至 "
+              + timeText(to)
+              + "。原因："
+              + clip(reason, 800);
+      for (Long manager : managers(formKey)) {
+        if (manager == null || manager.equals(handlerId)) continue;
+        if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", manager) == 0)
+          continue;
+        insert(
+            manager,
+            EXTENSION,
+            formKey,
+            demandId,
+            null,
+            null,
+            "经办人申请延期",
+            clip(content, 1000));
+      }
+    } catch (Exception error) {
+      log.warn("延期申请消息失败：{}", demand.get("id"), error);
+    }
+  }
+
+  /** 延期审批结果：通知经办人。 */
+  @Transactional
+  public void extensionResult(
+      Map<String, Object> demand, Long handlerId, boolean approved, Timestamp dueAt, String comment) {
+    try {
+      if (handlerId == null) return;
+      if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) == 0)
+        return;
+      String content =
+          approved
+              ? "您对「"
+                  + str(demand.get("title"))
+                  + "」的延期申请已通过，处理时限更新为 "
+                  + timeText(dueAt)
+                  + "。"
+              : "您对「"
+                  + str(demand.get("title"))
+                  + "」的延期申请未通过，原处理时限保持 "
+                  + timeText(dueAt)
+                  + "。";
+      if (comment != null && !comment.trim().isEmpty())
+        content = content + " 审批意见：" + clip(comment.trim(), 500);
+      insert(
+          handlerId,
+          EXTENSION_RESULT,
+          str(demand.get("formKey")),
+          str(demand.get("id")),
+          null,
+          null,
+          approved ? "延期申请已通过" : "延期申请未通过",
+          clip(content, 1000));
+    } catch (Exception error) {
+      log.warn("延期结果消息失败：{}", demand.get("id"), error);
+    }
+  }
+
+  private Timestamp startOfDay(Timestamp now) {
+    return Timestamp.from(now.toInstant().atZone(zone()).toLocalDate().atStartOfDay(zone()).toInstant());
+  }
+
   public void deleteForDemand(String demandId) {
     if (demandId != null) {
       if (push != null) push.cancelDemand(demandId);
@@ -601,6 +826,21 @@ public class DemandNotices {
       Timestamp dueAt,
       String title,
       String content) {
+    insert(userId, kind, kind, formKey, demandId, publicationId, roundNo, dueAt, title, content);
+  }
+
+  /** 站内消息 kind 与钉钉推送事件 kind 分开传入，手动提醒落库为 REQUIRED_MANUAL、推送沿用 REQUIRED 通道。 */
+  private void insert(
+      Long userId,
+      String kind,
+      String eventKind,
+      String formKey,
+      String demandId,
+      String publicationId,
+      Integer roundNo,
+      Timestamp dueAt,
+      String title,
+      String content) {
     if (userId == null) return;
     String noticeId = id();
     int rows =
@@ -621,7 +861,7 @@ public class DemandNotices {
           new DemandNoticeCreatedEvent(
               noticeId,
               userId,
-              kind,
+              eventKind,
               emptyToNull(formKey),
               emptyToNull(demandId),
               emptyToNull(publicationId),
@@ -702,7 +942,7 @@ public class DemandNotices {
   }
 
   /** 该收集单的全部单据管理员（直授 + 部门授权含下级，视为在职）。 */
-  private Set<Long> managers(String formKey) {
+  public Set<Long> managers(String formKey) {
     Set<Long> ids = new LinkedHashSet<>();
     for (Map<String, Object> row :
         store.rows(

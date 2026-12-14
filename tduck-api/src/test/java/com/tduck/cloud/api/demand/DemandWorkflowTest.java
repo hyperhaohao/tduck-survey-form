@@ -18,6 +18,7 @@ import com.tduck.cloud.form.util.FormDataImportUtils;
 import com.tduck.cloud.form.vo.FormFieldVO;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
 import org.apache.poi.ss.usermodel.*;
@@ -49,6 +50,7 @@ class DemandWorkflowTest {
   DemandNotices notices;
   DemandApproval approval;
   DemandReminderJob reminders;
+  DemandDeadlineJob deadlineJob;
   DemandEntry entry;
   DemandPublicationBrief brief;
   UserFormDataService dataService;
@@ -119,7 +121,7 @@ class DemandWorkflowTest {
         new DemandPush(store, pushSettings, dingTalkClient, dingTalkDirectory, dingTalkProperties);
     notices = new DemandNotices(store, access, properties, event -> {}, push);
     approval = new DemandApproval(store, access, notices, push);
-    required = new DemandRequired(store, access, rounds);
+    required = new DemandRequired(store, access, rounds, notices);
     formFields = new DemandFormFields(store);
     DemandColumnConfig columnConfig = new DemandColumnConfig(formFields);
     UserFormItemService formItems = mock(UserFormItemService.class);
@@ -173,6 +175,7 @@ class DemandWorkflowTest {
             dataService,
             notices);
     reminders = new DemandReminderJob(properties, store, rounds, required, notices);
+    deadlineJob = new DemandDeadlineJob(properties, store, notices, access);
     tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
   }
 
@@ -638,6 +641,150 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void leaderApprovalGrantsDepartmentSupervisorsDefaultReadOnlyView() throws Exception {
+    jdbc.update(
+        "INSERT INTO ac_user(id,name) VALUES(70,'主管70'),(80,'主管80'),(90,'主管90'),(100,'成员100'),(110,'成员110')");
+    jdbc.update(
+        "INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1'),(60,'D2'),(110,'D3'),(100,'D1')");
+    jdbc.update("INSERT INTO rm_demand_dept_leader(dept_key,user_id) VALUES('D1',70),('D3',90)");
+    jdbc.update("UPDATE rm_demand_dept SET leader_id=80 WHERE dept_key='D2'");
+    String d1History = create(1200, 10L, false);
+    String d2Legacy = create(1201, 60L, false);
+    String d3Sibling = create(1202, 110L, false);
+    String anonymous = create(1203, null, true);
+    assertFalse(access.ledger(70L));
+    assertFalse(flag(access.capabilities(70L).get("viewAny")));
+    assertThrows(BaseException.class, () -> listScope(70L, "ledger"));
+
+    configureApprovalMode("DIRECT");
+    assertTrue(flag(access.capabilities(70L).get("viewAny")));
+    assertTrue(flag(access.capabilities(70L).get("ledger")));
+    assertFalse(flag(access.capabilities(70L).get("manage")));
+    assertFalse(flag(access.capabilities(70L).get("handler")));
+    List<String> d1Ids = rowIds(listScope(70L, "ledger"));
+    assertEquals(2, d1Ids.size());
+    assertTrue(d1Ids.contains(d1History));
+    assertTrue(d1Ids.contains(d2Legacy));
+    assertFalse(d1Ids.contains(d3Sibling));
+    assertFalse(d1Ids.contains(anonymous));
+    assertEquals(2, listScope(70L, "managed").size());
+    assertEquals(1, workflow.summary(70L, "ledger").size());
+    assertEquals(2, rowCount(export.requests(70L, "ledger", "", "", "", "", "", "", "")));
+    List<String> legacyIds = rowIds(listScope(80L, "ledger"));
+    assertEquals(1, legacyIds.size());
+    assertEquals(d2Legacy, legacyIds.get(0));
+    List<String> siblingIds = rowIds(listScope(90L, "ledger"));
+    assertEquals(1, siblingIds.size());
+    assertEquals(d3Sibling, siblingIds.get(0));
+    assertFalse(access.ledger(100L));
+    assertThrows(BaseException.class, () -> listScope(100L, "ledger"));
+    assertThrows(BaseException.class, () -> workflow.detail(d1History, 100L, null));
+
+    Map<String, Object> detail = workflow.detail(d1History, 70L, null);
+    assertEquals(d1History, str(detail.get("id")));
+    assertFalse(flag(detail.get("canManage")));
+    assertFalse(flag(detail.get("canHandle")));
+    assertFalse(flag(detail.get("canViewTable")));
+    assertThrows(BaseException.class, () -> assignAs(d1History, 30, 70));
+    assertThrows(
+        BaseException.class,
+        () ->
+            workflow.outcome(
+                d1History,
+                body(
+                    "decision",
+                    "ACCEPTED",
+                    "progress",
+                    "PLANNED",
+                    "reason",
+                    "采纳",
+                    "revision",
+                    revision(d1History)),
+                70L));
+    assertThrows(BaseException.class, () -> workflow.reply(d1History, "REPLY", "只读越权", 70L));
+    assertThrows(
+        BaseException.class, () -> workflow.deleteDemand(d1History, revision(d1History), 70L));
+
+    assertEquals(
+        0L, workflow.list(70L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertTrue(listView(70L, "involved", "pending").isEmpty());
+    assertTrue(listView(70L, "involved", "handled").isEmpty());
+    assertEquals(0L, number(access.capabilities(70L).get("approvalPending")));
+
+    Map<String, Object> entered =
+        entry.create(
+            "A",
+            body(
+                "submitterId", 10,
+                "values", body("f1", "加装照明", "f2", "车间照明不足")),
+            50L);
+    String d1Entered = str(entered.get("id"));
+    String d1Pending = create(1204, 10L, false);
+    assertEquals(
+        "PENDING",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", d1Pending)
+            .get("approvalStatus"));
+    List<String> afterIds = rowIds(listScope(70L, "ledger"));
+    assertEquals(4, afterIds.size());
+    assertTrue(afterIds.contains(d1Entered));
+    assertTrue(afterIds.contains(d1Pending));
+    assertFalse(afterIds.contains(anonymous));
+    assertEquals(1L, number(access.capabilities(70L).get("approvalPending")));
+  }
+
+  @Test
+  void leaderApprovalSupervisorViewFollowsModeAndLeaderChanges() {
+    jdbc.update(
+        "INSERT INTO ac_user(id,name) VALUES(70,'主管70'),(80,'主管80'),(100,'查看者100'),(110,'成员110')");
+    jdbc.update(
+        "INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1'),(60,'D2'),(110,'D3'),(100,'D1')");
+    jdbc.update("INSERT INTO rm_demand_dept_leader(dept_key,user_id) VALUES('D1',70),('D2',80)");
+    String d1 = create(1300, 10L, false);
+    String d2 = create(1301, 60L, false);
+    String d3 = create(1302, 110L, false);
+    String anonymous = create(1303, null, true);
+
+    configureApprovalMode("HIERARCHY");
+    List<String> ids70 = rowIds(listScope(70L, "ledger"));
+    assertEquals(2, ids70.size());
+    assertTrue(ids70.contains(d1));
+    assertTrue(ids70.contains(d2));
+    assertFalse(ids70.contains(d3));
+    assertFalse(ids70.contains(anonymous));
+    List<String> ids80 = rowIds(listScope(80L, "ledger"));
+    assertEquals(1, ids80.size());
+    assertTrue(ids80.contains(d2));
+    forms.member("A", 100L, body("viewScope", "ALL"), 1L);
+    List<String> explicitAll = rowIds(listScope(100L, "ledger"));
+    assertEquals(4, explicitAll.size());
+    assertTrue(explicitAll.contains(anonymous));
+    assertTrue(flag(access.capabilities(100L).get("viewAny")));
+    forms.member("A", 70L, body("viewScope", "ALL"), 1L);
+    assertEquals(4, listScope(70L, "ledger").size());
+    forms.member("A", 70L, body("viewScope", "NONE"), 1L);
+    assertEquals(2, listScope(70L, "ledger").size());
+
+    configureApprovalMode("NONE");
+    assertFalse(access.ledger(70L));
+    assertFalse(flag(access.capabilities(70L).get("viewAny")));
+    assertThrows(BaseException.class, () -> listScope(70L, "ledger"));
+    assertFalse(access.ledger(80L));
+    assertTrue(access.ledger(100L));
+    assertEquals(4, listScope(100L, "ledger").size());
+
+    configureApprovalMode("DIRECT");
+    assertTrue(access.ledger(70L));
+    assertEquals(2, listScope(70L, "ledger").size());
+    jdbc.update("DELETE FROM rm_demand_dept_leader WHERE dept_key='D1' AND user_id=70");
+    assertFalse(access.ledger(70L));
+    jdbc.update("UPDATE rm_demand_dept SET leader_id=70 WHERE dept_key='D1'");
+    assertTrue(access.ledger(70L));
+    jdbc.update("UPDATE rm_demand_dept SET active=FALSE WHERE dept_key='D1'");
+    assertFalse(access.ledger(70L));
+    assertEquals(1, listScope(80L, "ledger").size());
+  }
+
+  @Test
   void departmentImportRebuildsPathsAndMemberships() {    Map<String, Object> root =
         body("key", "X", "name", "新总部", "parentKey", null, "sort", 0);
     Map<String, Object> child =
@@ -853,7 +1000,7 @@ class DemandWorkflowTest {
             store.one("SELECT id FROM rm_demand_publication WHERE demand_id=?", id).get("id"));
     workflow.read("DEMAND", id, 99L, 10L);
     workflow.read("PUBLICATION", publicationId, 99L, 10L);
-    workflow.deleteDemand(id, revision(id), 50L);
+    workflow.deleteDemand(id, revision(id), 1L);
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id));
     assertEquals(
@@ -877,9 +1024,10 @@ class DemandWorkflowTest {
     outcome(id, "ACCEPTED", "PLANNED", "采纳说明", "");
     long current = revision(id);
     assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current, 30L));
-    assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current - 1, 50L));
+    assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current, 50L));
+    assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current - 1, 1L));
     assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
-    workflow.deleteDemand(id, current, 50L);
+    workflow.deleteDemand(id, current, 1L);
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
 
     String other = create(101, 10L, false);
@@ -901,6 +1049,18 @@ class DemandWorkflowTest {
     assertEquals("A", rows.get(1).get("formKey"));
     assertEquals("C", rows.get(2).get("formKey"));
     assertThrows(BaseException.class, () -> forms.sort(body("formKeys", Arrays.asList("A")), 60L));
+    grant(60, DemandPermissions.FORM_MANAGE);
+    assertEquals(false, access.capabilities(60L).get("formSort"));
+    assertThrows(BaseException.class, () -> forms.sort(body("formKeys", Arrays.asList("A")), 60L));
+    grant(60, DemandPermissions.FORM_SORT);
+    assertEquals(true, access.capabilities(1L).get("formSort"));
+    assertEquals(true, access.capabilities(60L).get("formSort"));
+    forms.sort(body("formKeys", Arrays.asList("A", "B")), 60L);
+    List<Map<String, Object>> reordered =
+        store.rows("SELECT form_key FROM rm_demand_form ORDER BY sort_no,form_key");
+    assertEquals("A", reordered.get(0).get("formKey"));
+    assertEquals("B", reordered.get(1).get("formKey"));
+    assertEquals("C", reordered.get(2).get("formKey"));
     assertThrows(
         BaseException.class, () -> forms.sort(body("formKeys", Arrays.asList("A", "Z")), 1L));
 
@@ -1316,6 +1476,123 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void ledgerScopeIncludesOwnHandledDemandOnly() {
+    String id = create(101, 10L, false);
+    // 经办人有台账准入，但未分派前看不到任何需求。
+    assertEquals(
+        0L, workflow.list(30L, "ledger", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assignTo(id, 30);
+    assertEquals(
+        1L, workflow.list(30L, "ledger", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(1, workflow.summary(30L, "ledger").size());
+    assertEquals(Boolean.TRUE, access.capabilities(30L).get("ledger"));
+    // 无任何经办、管理或查看关系的账户不能进入台账。
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    assertThrows(
+        BaseException.class,
+        () -> workflow.list(70L, "ledger", "all", "", "", "", "", "", "", "", 1, 20));
+    // 查看授权可只读进入同一台账。
+    jdbc.update("INSERT INTO rm_demand_acl(form_key,user_id,view_scope) VALUES('A',70,'ALL')");
+    assertEquals(
+        1L, workflow.list(70L, "ledger", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertEquals(false, flag(workflow.detail(id, 70L, null).get("canManage")));
+  }
+
+  @Test
+  void involvedScopeExcludesManagedHistoryWithoutAction() {
+    String id = create(102, 10L, false);
+    assignTo(id, 30);
+    workflow.outcome(
+        id,
+        body(
+            "decision",
+            "REJECTED",
+            "progress",
+            "NONE",
+            "reason",
+            "不采纳",
+            "revision",
+            revision(id)),
+        30L);
+    // 50 只有管理授权且从未处理：已完结需求不再进入待我处理，但仍在台账。
+    assertTrue(listScope(50L, "involved").isEmpty());
+    assertEquals(1, listScope(50L, "ledger").size());
+    // 经办人仍可在待我处理中追溯自己处理过的需求。
+    assertEquals(1, listScope(30L, "involved").size());
+  }
+
+  @Test
+  void involvedScopeTracksReassignedHandlerHistory() {
+    String id = create(103, 10L, false);
+    assignTo(id, 30);
+    assignTo(id, 40);
+    // 原经办人已不再是当前经办人，但仍在待我处理中可追溯；台账只认当前经办。
+    assertEquals(1, listScope(30L, "involved").size());
+    assertEquals(0, listScope(30L, "ledger").size());
+    assertEquals(1, listScope(40L, "involved").size());
+    // 办结后仍能追溯。
+    workflow.outcome(
+        id,
+        body("decision", "REJECTED", "progress", "NONE", "reason", "不采纳", "revision", revision(id)),
+        40L);
+    assertEquals(1, listScope(30L, "involved").size());
+    assertEquals(
+        2L, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
+    workflow.deleteDemand(id, revision(id), 1L);
+    assertEquals(
+        0L, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
+  }
+
+  @Test
+  void involvedScopeIncludesOutcomeEventAuthor() {
+    String id = create(104, 10L, false);
+    assignTo(id, 30);
+    // 50 只更新处理结果（EVENT），既不是经办也不是审批人，仍应进入待我处理。
+    workflow.outcome(
+        id,
+        body("decision", "REJECTED", "progress", "NONE", "reason", "不采纳", "revision", revision(id)),
+        50L);
+    assertEquals(1, listScope(50L, "involved").size());
+    assertEquals(0, listScope(60L, "involved").size());
+  }
+
+  @Test
+  void involvedViewSeparatesPendingFromHandled() {
+    String open = create(105, 10L, false);
+    assignTo(open, 30);
+    String closed = create(106, 10L, false);
+    assignTo(closed, 30);
+    outcome(closed, "REJECTED", "NONE", "不采纳", "");
+    // 待处理只留仍有待办的需求；已处理只取办结且我处理过的，两边不重叠。
+    List<Map<String, Object>> pendingRows = listView(30L, "involved", "pending");
+    List<Map<String, Object>> handledRows = listView(30L, "involved", "handled");
+    assertEquals(1, pendingRows.size());
+    assertEquals(open, str(pendingRows.get(0).get("id")));
+    assertEquals(1, handledRows.size());
+    assertEquals(closed, str(handledRows.get(0).get("id")));
+    assertEquals(2, listView(30L, "involved", null).size());
+    // 页签口径不扩大可见范围。
+    assertTrue(listView(60L, "involved", "pending").isEmpty());
+    assertTrue(listView(60L, "involved", "handled").isEmpty());
+  }
+
+  @Test
+  void involvedViewKeepsApprovalPendingAndActedApart() {
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String current = create(107, 10L, false);
+    String approved = create(108, 10L, false);
+    approval.decide(
+        approved, body("decision", "APPROVE", "comment", "同意", "revision", revision(approved)), 20L);
+    List<Map<String, Object>> pendingRows = listView(20L, "involved", "pending");
+    assertEquals(1, pendingRows.size());
+    assertEquals(current, str(pendingRows.get(0).get("id")));
+    List<Map<String, Object>> handledRows = listView(20L, "involved", "handled");
+    assertEquals(1, handledRows.size());
+    assertEquals(approved, str(handledRows.get(0).get("id")));
+  }
+
+  @Test
   void managementExtensionOnlyGrantsConsoleManagers() {
     DemandManagementExtension extension = new DemandManagementExtension(access);
     grant(60, DemandPermissions.FORM_MANAGE);
@@ -1476,6 +1753,11 @@ class DemandWorkflowTest {
     assertFalse(access.capability(60L, DemandPermissions.ORG));
     assertEquals(
         0L, store.count("SELECT COUNT(*) FROM rm_demand_admin WHERE user_id=60"));
+
+    permissions.replace(60L, Collections.singletonList(DemandPermissions.FORM_SORT), 1L);
+    assertTrue(access.capability(60L, DemandPermissions.FORM_SORT));
+    assertEquals(true, access.capabilities(60L).get("formSort"));
+    assertFalse(access.documentManager(60L));
   }
 
   @Test
@@ -1498,7 +1780,19 @@ class DemandWorkflowTest {
     permissions.replace(
         60L, Arrays.asList(DemandPermissions.FORM_MANAGE, DemandPermissions.USER_MANAGE), 1L);
     Map<String, Object> matrix = forms.permissionMatrix(1L);
-    assertEquals(2, ((List<?>) matrix.get("capabilities")).size());
+    assertEquals(3, ((List<?>) matrix.get("capabilities")).size());
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> definitions =
+        (List<Map<String, Object>>) matrix.get("capabilities");
+    assertTrue(
+        definitions.stream()
+            .anyMatch(row -> DemandPermissions.FORM_SORT.equals(row.get("key"))));
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> globalOnly =
+        (List<Map<String, Object>>) matrix.get("globalOnly");
+    assertFalse(
+        globalOnly.stream()
+            .anyMatch(row -> DemandPermissions.FORM_SORT.equals(row.get("key"))));
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> users = (List<Map<String, Object>>) matrix.get("users");
     assertTrue(users.stream().anyMatch(row -> "60".equals(String.valueOf(row.get("userId")))));
@@ -1577,8 +1871,10 @@ class DemandWorkflowTest {
     assertThrows(BaseException.class, () -> forms.deleteCollection("A", 60L));
     assertThrows(BaseException.class, () -> forms.purgeCollection("A", 60L));
     forms.member("A", 60L, body("canManage", true), 1L);
-    forms.deleteCollection("A", 60L);
-    forms.restoreCollection("A", 60L);
+    assertThrows(BaseException.class, () -> forms.deleteCollection("A", 60L));
+    assertThrows(BaseException.class, () -> forms.restoreCollection("A", 60L));
+    forms.deleteCollection("A", 1L);
+    forms.restoreCollection("A", 1L);
 
     jdbc.update(
         "INSERT INTO fm_user_form(form_key,name,description,status,user_id) VALUES('D','空表单','测试',0,1)");
@@ -1863,7 +2159,7 @@ class DemandWorkflowTest {
             workflow.archivePublication(
                 publicationId, body("archived", true, "version", version), 20L));
 
-    workflow.archivePublication(publicationId, body("archived", true, "version", version), 1L);
+    workflow.archivePublication(publicationId, body("archived", true, "version", version), 50L);
     assertTrue(workflow.publications(20L, false).isEmpty());
     assertEquals(1, workflow.publications(50L, true).size());
     assertEquals(Boolean.TRUE, workflow.publications(50L, true).get(0).get("archived"));
@@ -1873,11 +2169,15 @@ class DemandWorkflowTest {
 
     long archivedVersion = number(workflow.publications(50L, true).get(0).get("version"));
     workflow.archivePublication(
-        publicationId, body("archived", false, "version", archivedVersion), 1L);
+        publicationId, body("archived", false, "version", archivedVersion), 50L);
     assertEquals(1, workflow.publications(20L, false).size());
     assertEquals(1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
 
     long restoredVersion = number(workflow.publications(20L, false).get(0).get("version"));
+    // 单据管理员可以归档/恢复，但不能删除公示。
+    assertThrows(
+        BaseException.class,
+        () -> workflow.deletePublication(publicationId, body("version", restoredVersion), 50L));
     workflow.deletePublication(publicationId, body("version", restoredVersion), 1L);
     assertTrue(workflow.publications(20L, false).isEmpty());
     assertTrue(workflow.publications(50L, true).isEmpty());
@@ -2537,6 +2837,16 @@ class DemandWorkflowTest {
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
                 .value(403));
+    grant(60, DemandPermissions.FORM_SORT);
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/admin/forms/sort")
+                .header("token", "qa60")
+                .contentType("application/json")
+                .content("{\"formKeys\":[\"A\"]}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200));
     mvc.perform(
             org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
                     "/demand-api/admin/forms/sort")
@@ -2570,7 +2880,7 @@ class DemandWorkflowTest {
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
                     "$.data.capabilities.length()")
-                .value(2));
+                .value(3));
     mvc.perform(
             org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
                     "/demand-api/admin/permissions/30")
@@ -2675,6 +2985,15 @@ class DemandWorkflowTest {
                 .content("{\"revision\":" + revision(deletedId) + "}"))
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(403));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/requests/" + deletedId + "/delete")
+                .header("token", "qa1")
+                .contentType("application/json")
+                .content("{\"revision\":" + revision(deletedId) + "}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
                 .value(200));
     mvc.perform(
             org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
@@ -2692,6 +3011,55 @@ class DemandWorkflowTest {
     assertTrue(store.one("SELECT id FROM rm_demand WHERE id=?", deletedId) == null);
     assertFalse(
         forms.members("A", 1L).stream().anyMatch(row -> number(row.get("userId")) == 30L));
+    saveRequired("USER", 20);
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/admin/forms/A/required-members/remind")
+                .header("token", "qa10")
+                .contentType("application/json")
+                .content("{}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(403));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/admin/forms/A/required-members/remind")
+                .header("token", "qa50")
+                .contentType("application/json")
+                .content("{}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.sent")
+                .value(1));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/admin/forms/A/required-members/remind")
+                .header("token", "qa50")
+                .contentType("application/json")
+                .content("{}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.sent")
+                .value(0))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.skipped")
+                .value(1));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/admin/forms/A/required-members/remind")
+                .header("token", "qa1")
+                .contentType("application/json")
+                .content("{}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200));
   }
 
   private Timestamp in(long millis) {
@@ -2904,6 +3272,91 @@ class DemandWorkflowTest {
     jdbc.update("DELETE FROM rm_demand_notice");
     assertEquals(1, reminders.remind(today.minusDays(3)));
     assertEquals(1, reminders.remind(today.minusDays(3)));
+  }
+
+  @Test
+  void manualRequiredReminderRequiresManagerAndDedupesPerDay() {
+    configureRound("SINGLE", null, in(3600000), false, "DEFAULT");
+    saveRequired("USER", 10, "USER", 20);
+    create(9001, 10L, false);
+    BaseException denied =
+        assertThrows(BaseException.class, () -> required.remind("A", body(), 30L));
+    assertEquals(403, denied.getCode());
+    assertEquals(1, reminders.remind(LocalDate.now(rounds.zone())));
+    Map<String, Object> first = required.remind("A", body(), 1L);
+    assertEquals(1L, number(first.get("sent")));
+    assertEquals(0L, number(first.get("skipped")));
+    assertEquals(1L, number(first.get("pending")));
+    assertEquals(1L, countNotice(20L, DemandNotices.REQUIRED_MANUAL));
+    assertEquals(0L, countNotice(10L, DemandNotices.REQUIRED_MANUAL));
+    Map<String, Object> notice =
+        store.one(
+            "SELECT title,content FROM rm_demand_notice WHERE user_id=20 AND kind=?",
+            DemandNotices.REQUIRED_MANUAL);
+    assertEquals("待填报提醒", notice.get("title"));
+    String content = notice.get("content").toString();
+    assertTrue(content.contains("人员1提醒您填报「需求征集」"));
+    assertTrue(content.contains("本轮需求征集将于"));
+    Map<Long, Map<String, Object>> members = new LinkedHashMap<>();
+    for (Map<String, Object> member :
+        (List<Map<String, Object>>) required.settings("A", 1L).get("members"))
+      members.put(number(member.get("userId")), member);
+    assertEquals(Boolean.TRUE, members.get(20L).get("remindedToday"));
+    assertEquals(Boolean.FALSE, members.get(10L).get("remindedToday"));
+
+    Map<String, Object> repeated = required.remind("A", body(), 1L);
+    assertEquals(0L, number(repeated.get("sent")));
+    assertEquals(1L, number(repeated.get("skipped")));
+    assertEquals(1L, countNotice(20L, DemandNotices.REQUIRED_MANUAL));
+    Map<String, Object> explicit =
+        required.remind("A", body("userIds", Arrays.asList(10L, 20L, 999L)), 1L);
+    assertEquals(0L, number(explicit.get("sent")));
+    assertEquals(3L, number(explicit.get("skipped")));
+    assertEquals(1L, countNotice(20L, DemandNotices.REQUIRED_MANUAL));
+
+    jdbc.update(
+        "UPDATE rm_demand_notice SET create_time=? WHERE user_id=20 AND kind=?",
+        new Timestamp(System.currentTimeMillis() - 86400000L),
+        DemandNotices.REQUIRED_MANUAL);
+    Map<String, Object> nextDay = required.remind("A", body(), 1L);
+    assertEquals(1L, number(nextDay.get("sent")));
+    assertEquals(2L, countNotice(20L, DemandNotices.REQUIRED_MANUAL));
+  }
+
+  @Test
+  void manualRequiredReminderValidatesStateAndTargets() {
+    configureRound("SINGLE", null, in(3600000), false, "DEFAULT");
+    saveRequired("USER", 10, "USER", 20, "USER", 30);
+    assertThrows(
+        BaseException.class,
+        () -> required.remind("A", body("userIds", Collections.singletonList("bad")), 1L));
+    Map<String, Object> single =
+        required.remind("A", body("userIds", Collections.singletonList(10L)), 1L);
+    assertEquals(1L, number(single.get("sent")));
+    assertEquals(0L, number(single.get("skipped")));
+    assertEquals(3L, number(single.get("pending")));
+    assertEquals(1L, countNotice(10L, DemandNotices.REQUIRED_MANUAL));
+    assertEquals(0L, countNotice(20L, DemandNotices.REQUIRED_MANUAL));
+
+    jdbc.update("UPDATE rm_demand_form SET voided=TRUE WHERE form_key='A'");
+    BaseException voided =
+        assertThrows(BaseException.class, () -> required.remind("A", body(), 1L));
+    assertEquals(409, voided.getCode());
+    jdbc.update("UPDATE rm_demand_form SET voided=FALSE,published=FALSE WHERE form_key='A'");
+    BaseException unpublished =
+        assertThrows(BaseException.class, () -> required.remind("A", body(), 1L));
+    assertEquals(409, unpublished.getCode());
+    jdbc.update("UPDATE rm_demand_form SET published=TRUE,end_time=? WHERE form_key='A'", in(-60000));
+    BaseException expired =
+        assertThrows(BaseException.class, () -> required.remind("A", body(), 1L));
+    assertEquals(409, expired.getCode());
+    jdbc.update("UPDATE rm_demand_form SET end_time=? WHERE form_key='A'", in(3600000));
+    create(9002, 20L, false);
+    create(9003, 30L, false);
+    create(9004, 10L, false);
+    BaseException none =
+        assertThrows(BaseException.class, () -> required.remind("A", body(), 1L));
+    assertEquals(409, none.getCode());
   }
 
   @Test
@@ -3149,6 +3602,24 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void assignNoticeCarriesDeadlineAndClearsWhenHandlerReadsDemand() {
+    String id = create(9031, 10L, false);
+    Timestamp due = new Timestamp(System.currentTimeMillis() + 86400_000L);
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    assertEquals(1L, countNotice(30L, DemandNotices.ASSIGN));
+    Map<String, Object> notice =
+        store.one(
+            "SELECT content FROM rm_demand_notice WHERE user_id=30 AND kind='ASSIGN' AND demand_id=?",
+            id);
+    assertTrue(String.valueOf(notice.get("content")).contains("处理时限"));
+    assertEquals(1L, number(access.capabilities(30L).get("noticeUnread")));
+    assertEquals(1L, number(notices.list(30L, DemandNotices.ASSIGN, true, 1, 20).get("total")));
+    Map<String, Object> row = store.one("SELECT public_version FROM rm_demand WHERE id=?", id);
+    workflow.read("DEMAND", id, number(row.get("publicVersion")), 30L);
+    assertEquals(0L, notices.unread(30L));
+  }
+
+  @Test
   void publicationNotifiesVisibleAudienceAndExcludesOperator() {
     String id = create(9040, 10L, false);
     assignTo(id, 30);
@@ -3283,7 +3754,7 @@ class DemandWorkflowTest {
         50L);
     assertTrue(
         store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id) > 0);
-    workflow.deleteDemand(id, revision(id), 50L);
+    workflow.deleteDemand(id, revision(id), 1L);
     assertEquals(
         0L, store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id));
   }
@@ -3831,6 +4302,20 @@ class DemandWorkflowTest {
         workflow.list(userId, scope, status, "", decision, "", "", "", "", "", 1, 20).get("rows");
   }
 
+  /** 待我处理页签口径：view=pending/handled，null 为全部。 */
+  private List<Map<String, Object>> listView(long userId, String scope, String view) {
+    return (List<Map<String, Object>>)
+        workflow
+            .list(userId, scope, "all", "", "", "", "", "", "", "", null, view, 1, 20)
+            .get("rows");
+  }
+
+  private List<String> rowIds(List<Map<String, Object>> rows) {
+    List<String> ids = new ArrayList<>();
+    for (Map<String, Object> row : rows) ids.add(str(row.get("id")));
+    return ids;
+  }
+
   private void assignAs(String id, long handler, long operator) {
     workflow.assign(id, handler, revision(id), operator);
   }
@@ -4181,6 +4666,108 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void involvedScopeKeepsApprovedAndRejectedDemands() {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    setupLeader(10L, "D1", 20L);
+    configureApproval(true);
+    String approved = create(9130, 10L, false);
+    // 审批中：卡片待办与角标都计 1。
+    assertEquals(1L, number(workflow.summary(20L, "involved").get(0).get("pending")));
+    assertEquals(1L, number(access.capabilities(20L).get("approvalPending")));
+    approval.decide(
+        approved, body("decision", "APPROVE", "comment", "同意", "revision", revision(approved)), 20L);
+    assertEquals(0, listScope(20L, "approval").size());
+    List<Map<String, Object>> involved = listScope(20L, "involved");
+    assertEquals(1, involved.size());
+    assertEquals(approved, str(involved.get(0).get("id")));
+    Map<String, Object> summary = workflow.summary(20L, "involved").get(0);
+    assertEquals(1L, number(summary.get("total")));
+    assertEquals(0L, number(summary.get("pending")));
+    assertEquals(Boolean.FALSE, summary.get("canManage"));
+    assertEquals(Boolean.FALSE, summary.get("canHandle"));
+
+    String rejected = create(9131, 10L, false);
+    approval.decide(
+        rejected, body("decision", "REJECT", "comment", "信息不足", "revision", revision(rejected)), 20L);
+    assertEquals(2, listScope(20L, "involved").size());
+    assertEquals(1, listStatus(20L, "involved", "open").size());
+    assertEquals(1, listStatus(20L, "involved", "closed").size());
+    // 无经办、管理、审批关系的账户不可见，查看授权另行验证。
+    assertTrue(listScope(70L, "involved").isEmpty());
+    assertTrue(workflow.summary(70L, "involved").isEmpty());
+  }
+
+  @Test
+  void involvedScopeUnionsHandledAndApproval() {
+    setupLeader(10L, "D1", 20L);
+    setupLeader(40L, "D2", 30L);
+    configureApproval(true);
+    String handled = create(9140, 10L, false);
+    approval.decide(
+        handled, body("decision", "APPROVE", "comment", "同意", "revision", revision(handled)), 20L);
+    assignTo(handled, 30);
+    String approved = create(9141, 40L, false);
+    approval.decide(
+        approved, body("decision", "APPROVE", "comment", "同意", "revision", revision(approved)), 30L);
+
+    assertEquals(2, listScope(30L, "involved").size());
+    Map<String, Object> summary = workflow.summary(30L, "involved").get(0);
+    assertEquals(2L, number(summary.get("total")));
+    // 只统计本人仍有待办的需求；已审批完成的不算待办。
+    assertEquals(1L, number(summary.get("pending")));
+    assertEquals(Boolean.TRUE, summary.get("canHandle"));
+    assertEquals(1, listScope(20L, "involved").size());
+  }
+
+  @Test
+  void involvedScopeKeepsIntermediateApprover() {
+    setupLeader(10L, "D2", 30L);
+    addLeader("D1", 20L, 0);
+    configureApprovalMode("HIERARCHY");
+    String id = create(9150, 10L, false);
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "组内同意", "revision", revision(id)), 30L);
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "部门同意", "revision", revision(id)), 20L);
+    // 终审人为 20，中间级 30 通过 acted_by 保留在“全部”，且仍可打开详情。
+    assertEquals("20", str(store.one("SELECT approval_leader_id FROM rm_demand WHERE id=?", id).get("approvalLeaderId")));
+    assertEquals(1, listScope(30L, "involved").size());
+    assertEquals(1, listScope(20L, "involved").size());
+    assertEquals(id, str(workflow.demand(id, 30L, null, false).get("id")));
+  }
+
+  @Test
+  void involvedScopeIncludesManagedFormAndIgnoresCreatorOnly() {
+    String id = create(9170, 10L, false);
+    // 50 只有 A 的管理授权：列表、汇总与详情同一口径。
+    List<Map<String, Object>> rows = listScope(50L, "involved");
+    assertEquals(1, rows.size());
+    assertEquals(id, str(rows.get(0).get("id")));
+    assertEquals(Boolean.TRUE, workflow.summary(50L, "involved").get(0).get("canManage"));
+    assertEquals(id, str(workflow.demand(id, 50L, null, false).get("id")));
+    // 收集单创建人没有管理授权时，不因创建身份进入 involved（详情也会拒绝）。
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    jdbc.update(
+        "INSERT INTO fm_user_form(form_key,name,description,status,is_deleted,is_folder,user_id) VALUES('E','自建单','测试',2,FALSE,FALSE,70)");
+    jdbc.update(
+        "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('E','LOGIN',TRUE,TRUE)");
+    create("E", 9171, 10L, false);
+    assertTrue(listScope(70L, "involved").isEmpty());
+  }
+
+  @Test
+  void involvedScopeExcludesViewOnlyGrant() {
+    jdbc.update("INSERT INTO ac_user(id,name) VALUES(70,'人员70')");
+    String id = create(9160, 10L, false);
+    jdbc.update("INSERT INTO rm_demand_acl(form_key,user_id,view_scope) VALUES('A',70,'ALL')");
+    assertEquals(
+        1L,
+        workflow.list(70L, "managed", "all", "", "", "", "", "", "", "", 1, 20).get("total"));
+    assertTrue(listScope(70L, "involved").isEmpty());
+    assertTrue(workflow.summary(70L, "involved").isEmpty());
+  }
+
+  @Test
   void hierarchySkipsDepartmentWithoutLeader() {
     jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D2')");
     addLeader("D1", 20L, 0);
@@ -4276,6 +4863,109 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void columnConfigCustomLabelsPersistWithLegacyCompatibility() {
+    FormFieldVO score = new FormFieldVO("score", "评分", "INPUT");
+    FormFieldVO remark = new FormFieldVO("remark", "备注", "INPUT");
+    when(fields.listFormFields("A")).thenReturn(new ArrayList<>(Arrays.asList(score, remark)));
+    Map<String, Object> labels = new LinkedHashMap<>();
+    labels.put("title", " 改善事项 ");
+    labels.put("score", "  得分 ");
+    labels.put("remark", "   ");
+    labels.put("decision", "采纳结果");
+    labels.put("hacker", "越权名称");
+    forms.saveColumnConfig(
+        "A",
+        body(
+            "columns", Arrays.asList("score", "title", "remark", "hacker", "score"),
+            "labels", labels),
+        50L);
+    List<Map<String, Object>> columns =
+        (List<Map<String, Object>>) forms.columnConfigInfo("A", 50L).get("columnConfig");
+    assertEquals(Arrays.asList("title", "score", "remark"), columnKeys(columns));
+    Map<String, Map<String, Object>> byKey = columnsByKey(columns);
+    assertEquals("改善事项", byKey.get("title").get("label"));
+    assertEquals("需求", byKey.get("title").get("defaultLabel"));
+    assertEquals("得分", byKey.get("score").get("label"));
+    assertEquals("评分", byKey.get("score").get("defaultLabel"));
+    assertEquals("备注", byKey.get("remark").get("label"));
+    assertEquals("备注", byKey.get("remark").get("defaultLabel"));
+    String stored =
+        jdbc.queryForObject(
+            "SELECT column_config FROM rm_demand_form WHERE form_key='A'", String.class);
+    assertTrue(stored.contains("\"title\":\"改善事项\""));
+    assertTrue(stored.contains("\"score\":\"得分\""));
+    assertFalse(stored.contains("越权名称"));
+    assertFalse(stored.contains("\"decision\""));
+    // 自定义名称保持，未自定义字段随题目 label 更新。
+    when(fields.listFormFields("A"))
+        .thenReturn(
+            new ArrayList<>(
+                Arrays.asList(
+                    new FormFieldVO("score", "评分项", "INPUT"),
+                    new FormFieldVO("remark", "备注项", "INPUT"))));
+    columns = (List<Map<String, Object>>) forms.columnConfigInfo("A", 50L).get("columnConfig");
+    byKey = columnsByKey(columns);
+    assertEquals("得分", byKey.get("score").get("label"));
+    assertEquals("评分项", byKey.get("score").get("defaultLabel"));
+    assertEquals("备注项", byKey.get("remark").get("label"));
+    assertEquals("备注项", byKey.get("remark").get("defaultLabel"));
+    // 超过 20 个字拒绝保存。
+    final Map<String, Object> longLabels = new LinkedHashMap<>();
+    longLabels.put("score", "一二三四五六七八九十一二三四五六七八九十一");
+    assertThrows(
+        BaseException.class,
+        () ->
+            forms.saveColumnConfig(
+                "A",
+                body("columns", Arrays.asList("title", "score"), "labels", longLabels),
+                50L));
+    // 旧版 key 数组仍可读取，title 始终固定首列。
+    jdbc.update(
+        "UPDATE rm_demand_form SET column_config=? WHERE form_key='A'",
+        "[\"score\",\"title\"]");
+    columns = (List<Map<String, Object>>) forms.columnConfigInfo("A", 50L).get("columnConfig");
+    assertEquals(Arrays.asList("title", "score"), columnKeys(columns));
+    assertEquals("需求", columns.get(0).get("label"));
+    assertEquals("评分项", columns.get(1).get("label"));
+    // 旧版仅提交 columns 的请求兼容，并按固定首列规范顺序。
+    forms.saveColumnConfig("A", body("columns", Arrays.asList("score", "title")), 50L);
+    columns = (List<Map<String, Object>>) forms.columnConfigInfo("A", 50L).get("columnConfig");
+    assertEquals(Arrays.asList("title", "score"), columnKeys(columns));
+    assertEquals("需求", columns.get(0).get("label"));
+    // 收集配置保存同时兼容新对象格式。
+    Long currentRevision =
+        jdbc.queryForObject("SELECT revision FROM rm_demand_form WHERE form_key='A'", Long.class);
+    forms.configure(
+        "A",
+        body(
+            "revision", currentRevision,
+            "visibility", "LOGIN",
+            "allowAnonymous", false,
+            "published", true,
+            "columnConfig",
+            body(
+                "columns", Arrays.asList("title", "score"),
+                "labels", body("score", "配置得分"))),
+        1L);
+    columns = (List<Map<String, Object>>) forms.columnConfigInfo("A", 50L).get("columnConfig");
+    assertEquals("配置得分", columns.get(1).get("label"));
+    assertEquals("评分项", columns.get(1).get("defaultLabel"));
+  }
+
+  private static List<Object> columnKeys(List<Map<String, Object>> columns) {
+    List<Object> keys = new ArrayList<>();
+    for (Map<String, Object> column : columns) keys.add(column.get("key"));
+    return keys;
+  }
+
+  private static Map<String, Map<String, Object>> columnsByKey(List<Map<String, Object>> columns) {
+    Map<String, Map<String, Object>> result = new LinkedHashMap<>();
+    for (Map<String, Object> column : columns)
+      result.put(String.valueOf(column.get("key")), column);
+    return result;
+  }
+
+  @Test
   void listStatusFilterAndColumnValuesFollowDemandState() {
     jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1')");
     String openId = create(9300, 10L, false);
@@ -4359,6 +5049,307 @@ class DemandWorkflowTest {
     assertEquals(0L, workflow.list(30L, "table", "", "", "", "", "", "", "", 1, 20).get("total"));
     assertEquals(1L, listHandled(40L, "all").get("total"));
     assertEquals(done, workflow.detail(done, 30L, null).get("id"));
+  }
+
+  @Test
+  void assignStoresDeadlineAndComputesDueStatus() throws Exception {
+    String id = create(9600, 10L, false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusHours(48).withNano(0));
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    Map<String, Object> row =
+        store.one(
+            "SELECT handler_id,due_at,due_warn_at,due_set_by,extension_status FROM rm_demand WHERE id=?",
+            id);
+    assertEquals(30L, number(row.get("handlerId")));
+    assertEquals(due.getTime() / 1000, ((Timestamp) row.get("dueAt")).getTime() / 1000);
+    assertEquals(due.getTime() - 24 * 3600_000L, ((Timestamp) row.get("dueWarnAt")).getTime());
+    assertEquals(1L, number(row.get("dueSetBy")));
+    assertEquals("NORMAL", workflow.detail(id, 30L, null).get("dueStatus"));
+
+    Timestamp past = Timestamp.valueOf(LocalDateTime.now().minusHours(1).withNano(0));
+    assertThrows(
+        BaseException.class,
+        () -> workflow.assign(id, 30L, past.toString(), revision(id), 1L));
+
+    jdbc.update(
+        "UPDATE rm_demand SET due_at=?,due_warn_at=? WHERE id=?",
+        past,
+        new Timestamp(past.getTime() - 24 * 3600_000L),
+        id);
+    assertEquals("OVERDUE", workflow.detail(id, 30L, null).get("dueStatus"));
+    Timestamp soon = Timestamp.valueOf(LocalDateTime.now().plusHours(2).withNano(0));
+    jdbc.update("UPDATE rm_demand SET due_at=?,due_warn_at=? WHERE id=?", soon, past, id);
+    assertEquals("DUE_SOON", workflow.detail(id, 30L, null).get("dueStatus"));
+
+    String normalId = create(9601, 10L, false);
+    Timestamp later = Timestamp.valueOf(LocalDateTime.now().plusDays(3).withNano(0));
+    workflow.assign(normalId, 30L, later.toString(), revision(normalId), 1L);
+    assertEquals(1L, listDue(30L, "handled", "DUE_SOON").get("total"));
+    assertEquals(1L, listDue(30L, "handled", "NORMAL").get("total"));
+    jdbc.update("UPDATE rm_demand SET due_at=?,due_warn_at=? WHERE id=?", past, past, id);
+    assertEquals(1L, listDue(30L, "handled", "OVERDUE").get("total"));
+    assertEquals(0L, listDue(30L, "handled", "DUE_SOON").get("total"));
+
+    // 发布明确采纳结果后停止计超期。
+    outcome(id, "DEFERRED", "NONE", "暂缓", "");
+    assertEquals("NONE", workflow.detail(id, 30L, null).get("dueStatus"));
+    assertEquals(0L, listDue(30L, "handled", "OVERDUE").get("total"));
+
+    workflow.assign(normalId, null, null, revision(normalId), 1L);
+    assertNull(store.one("SELECT due_at FROM rm_demand WHERE id=?", normalId).get("dueAt"));
+  }
+
+  @Test
+  void assignRejectsEmptyWhenNoHandlerAndKeepsCancelForAssigned() throws Exception {
+    String id = create(9602, 10L, false);
+    BaseException empty =
+        assertThrows(
+            BaseException.class, () -> workflow.assign(id, null, null, revision(id), 1L));
+    assertEquals(409, empty.getCode());
+    assertTrue(empty.getMessage().contains("请选择经办人"));
+    assertNull(store.one("SELECT handler_id FROM rm_demand WHERE id=?", id).get("handlerId"));
+    assertEquals(
+        0L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=? AND kind='AUDIT'"
+                + " AND content='取消经办分派'",
+            id));
+    workflow.assign(id, 30L, null, revision(id), 1L);
+    workflow.assign(id, null, null, revision(id), 1L);
+    assertNull(store.one("SELECT handler_id FROM rm_demand WHERE id=?", id).get("handlerId"));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=? AND kind='AUDIT'"
+                + " AND content='取消经办分派'",
+            id));
+  }
+
+  @Test
+  void deadlineJobSendsDueAndOverdueOncePerDay() throws Exception {
+    String id = create(9610, 10L, false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusHours(2).withNano(0));
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    LocalDateTime now = LocalDateTime.now();
+    assertEquals(1, deadlineJob.run(now));
+    assertEquals(0, deadlineJob.run(now));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_DUE' AND demand_id=?",
+            id));
+    assertEquals(
+        0L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=40 AND kind='HANDLER_DUE' AND demand_id=?",
+            id));
+
+    Timestamp past = Timestamp.valueOf(now.minusHours(1).withNano(0));
+    jdbc.update("UPDATE rm_demand SET due_at=?,due_warn_at=? WHERE id=?", past, past, id);
+    assertEquals(1, deadlineJob.run(now));
+    assertEquals(0, deadlineJob.run(now));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_OVERDUE' AND demand_id=?",
+            id));
+
+    outcome(id, "DEFERRED", "NONE", "暂缓", "");
+    assertEquals(0, deadlineJob.run(now.plusDays(1)));
+
+    String other = create(9611, 10L, false);
+    Timestamp later = Timestamp.valueOf(now.plusDays(2).withNano(0));
+    workflow.assign(other, 30L, later.toString(), revision(other), 1L);
+    jdbc.update("UPDATE rm_demand_form SET handle_reminder_mode='NONE' WHERE form_key='A'");
+    assertEquals(0, deadlineJob.run(now.plusDays(2).minusHours(1)));
+  }
+
+  @Test
+  void urgeRequiresManagerAndIsLimitedDaily() throws Exception {
+    String id = create(9620, 10L, false);
+    assignTo(id, 30);
+    workflow.urge(id, "请尽快处理", 50L);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            id));
+    assertThrows(BaseException.class, () -> workflow.urge(id, null, 50L));
+    assertThrows(BaseException.class, () -> workflow.urge(id, null, 10L));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=? AND kind='AUDIT' AND content LIKE '%催办%'",
+            id));
+    assertEquals(
+        1,
+        ((Number) store.one("SELECT urge_count FROM rm_demand WHERE id=?", id).get("urgeCount"))
+            .intValue());
+  }
+
+  @Test
+  void extensionFlowRequiresHandlerAndManagerDecision() throws Exception {
+    String id = create(9630, 10L, false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusDays(2).withNano(0));
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    Timestamp next = Timestamp.valueOf(LocalDateTime.now().plusDays(5).withNano(0));
+    assertThrows(
+        BaseException.class,
+        () -> workflow.applyExtension(id, next.toString(), "需要协调外部供应商", 40L));
+    workflow.applyExtension(id, next.toString(), "需要协调外部供应商", 30L);
+    Map<String, Object> row =
+        store.one(
+            "SELECT extension_status,extension_due_at,extension_reason FROM rm_demand WHERE id=?",
+            id);
+    assertEquals("PENDING", row.get("extensionStatus"));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=50 AND kind='EXTENSION' AND demand_id=?",
+            id));
+    assertTrue(Boolean.TRUE.equals(workflow.detail(id, 50L, null).get("canDecideExtension")));
+    assertThrows(
+        BaseException.class,
+        () -> workflow.applyExtension(id, next.toString(), "再次申请", 30L));
+    assertThrows(
+        BaseException.class,
+        () -> workflow.decideExtension(id, true, "", revision(id), 30L));
+
+    workflow.decideExtension(id, true, "同意", revision(id), 50L);
+    row = store.one("SELECT extension_status,due_at FROM rm_demand WHERE id=?", id);
+    assertEquals("APPROVED", row.get("extensionStatus"));
+    assertEquals(next.getTime() / 1000, ((Timestamp) row.get("dueAt")).getTime() / 1000);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='EXTENSION_RESULT' AND demand_id=?",
+            id));
+
+    Timestamp next2 = Timestamp.valueOf(LocalDateTime.now().plusDays(8).withNano(0));
+    workflow.applyExtension(id, next2.toString(), "再延期", 30L);
+    workflow.decideExtension(id, false, "项目已排期", revision(id), 50L);
+    row = store.one("SELECT extension_status,due_at FROM rm_demand WHERE id=?", id);
+    assertEquals("REJECTED", row.get("extensionStatus"));
+    assertEquals(next.getTime() / 1000, ((Timestamp) row.get("dueAt")).getTime() / 1000);
+  }
+
+  @Test
+  void outcomeClosesPendingExtensionAndDecisionChecksRevision() throws Exception {
+    String id = create(9635, 10L, false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusDays(2).withNano(0));
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    Timestamp next = Timestamp.valueOf(LocalDateTime.now().plusDays(5).withNano(0));
+    workflow.applyExtension(id, next.toString(), "需要协调外部供应商", 30L);
+    assertEquals("PENDING", store.one("SELECT extension_status FROM rm_demand WHERE id=?", id).get("extensionStatus"));
+
+    long stale = revision(id);
+    outcome(id, "DEFERRED", "NONE", "暂缓", "");
+    assertEquals("NONE", store.one("SELECT extension_status FROM rm_demand WHERE id=?", id).get("extensionStatus"));
+    assertThrows(
+        BaseException.class, () -> workflow.decideExtension(id, true, "", stale, 50L));
+    assertEquals(
+        0L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='EXTENSION_RESULT' AND demand_id=?",
+            id));
+  }
+
+  @Test
+  void extensionDecisionRejectsStaleRevision() throws Exception {
+    String id = create(9636, 10L, false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusDays(2).withNano(0));
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    Timestamp next = Timestamp.valueOf(LocalDateTime.now().plusDays(5).withNano(0));
+    workflow.applyExtension(id, next.toString(), "需要协调外部供应商", 30L);
+    long stale = revision(id);
+    // 模拟并发改动导致的版本推进，审批页仍停留在旧版本。
+    jdbc.update("UPDATE rm_demand SET revision=revision+1 WHERE id=?", id);
+    assertThrows(
+        BaseException.class, () -> workflow.decideExtension(id, true, "", stale, 50L));
+    workflow.decideExtension(id, true, "同意", revision(id), 50L);
+    assertEquals("APPROVED", store.one("SELECT extension_status FROM rm_demand WHERE id=?", id).get("extensionStatus"));
+  }
+
+  @Test
+  void deadlineHiddenFromSubmitter() throws Exception {
+    String id = create(9640, 10L, false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusDays(3).withNano(0));
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    Map<String, Object> detail = workflow.detail(id, 10L, null);
+    assertFalse(detail.containsKey("dueAt"));
+    assertFalse(detail.containsKey("dueStatus"));
+    assertFalse(detail.containsKey("extension"));
+    assertFalse(detail.containsKey("handlerId"));
+    assertFalse(detail.containsKey("canUrge"));
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> rows =
+        (List<Map<String, Object>>)
+            workflow.list(10L, "mine", "all", "", "", "", "", "", "", "", 1, 20).get("rows");
+    assertFalse(rows.get(0).containsKey("dueAt"));
+    assertFalse(rows.get(0).containsKey("dueStatus"));
+    // 非 staff 无法通过时限筛选探测状态：筛选被忽略，行数不随时限条件变化。
+    assertEquals(1L, listDue(10L, "mine", "OVERDUE").get("total"));
+    assertEquals(1L, listDue(10L, "mine", "NONE").get("total"));
+    Map<String, Object> staff = workflow.detail(id, 30L, null);
+    assertTrue(staff.containsKey("dueAt"));
+    assertEquals("NORMAL", staff.get("dueStatus"));
+    // 默认处理天数只随汇总下发给经办/管理侧，供批量分派预填。
+    jdbc.update("UPDATE rm_demand_form SET handle_days=3 WHERE form_key='A'");
+    assertEquals(
+        3, ((Number) workflow.summary(30L, "involved").get(0).get("handleDays")).intValue());
+    assertFalse(workflow.summary(10L, "mine").get(0).containsKey("handleDays"));
+  }
+
+  @Test
+  void overviewUsesReadableContentInsteadOfFirstAnswer() {
+    List<FormFieldVO> fields = new ArrayList<>();
+    fields.add(new FormFieldVO("dept", "填报人部门", "DEPT_SELECT"));
+    fields.add(new FormFieldVO("title", "需求标题", "INPUT"));
+    fields.add(
+        new FormFieldVO("f1label", "总体而言，您目前在公司的工作体验满意度如何？", "RADIO"));
+    fields.add(
+        new FormFieldVO("f2label", "您最希望公司在以下哪个方面优先改善？", "CHECKBOX"));
+    fields.add(new FormFieldVO("f3", "补充说明", "TEXTAREA"));
+    fields.add(new FormFieldVO("file", "附件", "UPLOAD"));
+    Map<String, Object> data = new LinkedHashMap<>();
+    data.put("dept", Collections.singletonList("技术部"));
+    data.put("title", "设备维护");
+    data.put("f1label", "一般");
+    data.put("f2label", Arrays.asList("薪酬福利", "培训"));
+    data.put("f3", "希望增加设备编号查询维护历史，减少重复查找。");
+    data.put("file", Collections.singletonList(Collections.singletonMap("name", "方案.pdf")));
+    assertEquals("希望增加设备编号查询维护历史，减少重复查找。", formFields.overview(fields, data));
+
+    data.remove("f3");
+    String choiceOnly = formFields.overview(fields, data);
+    assertTrue(choiceOnly.contains("一般"));
+    assertTrue(choiceOnly.contains("薪酬福利"));
+    assertTrue(choiceOnly.contains("；"));
+    assertFalse(choiceOnly.startsWith("一般"));
+
+    Map<String, Object> noise = new LinkedHashMap<>();
+    noise.put("dept", Collections.singletonList("技术部"));
+    noise.put("title", "一般");
+    noise.put("file", Collections.singletonList(Collections.singletonMap("name", "方案.pdf")));
+    assertEquals("", formFields.overview(fields, noise));
+  }
+
+  private Map<String, Object> listDue(Long userId, String scope, String dueStatus) {
+    String empty = "";
+    return workflow.list(
+        userId,
+        scope,
+        "all",
+        empty,
+        empty,
+        empty,
+        "A",
+        empty,
+        empty,
+        empty,
+        dueStatus,
+        1,
+        20);
   }
 
   private Map<String, Object> listHandled(Long userId, String status) {

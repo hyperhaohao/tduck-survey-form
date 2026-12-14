@@ -112,8 +112,8 @@ public final class DemandGrants {
     return !viewAll.isEmpty() || !viewDept.isEmpty();
   }
 
-  /** 是否存在任一查看或管理授权，用于需求台账准入。 */
+  /** 是否存在任一查看、管理或经办授权，用于需求台账准入。 */
   public boolean anyRead() {
-    return anyView() || anyManage();
+    return anyView() || anyHandle();
   }
 }

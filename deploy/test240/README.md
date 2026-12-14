@@ -2,7 +2,7 @@
 
 **瑞玛需求征集已在 http://192.168.1.240:18000 部署，沿用原填鸭界面风格，默认登录填写、可选匿名。** 本目录保留无凭据部署模板；实际配置由服务器受限运行目录维护，不复制到仓库。
 
-**2026-12-04 240 已升级到附件版（审批驳回、附件缩略图/下载/预览、导出附件列），与 237 同版本：JAR `dc63f924…`、镜像 `sha256:326d00de…`、静态 157 个文件、`index.html` `e894cf6b…`；后端 164 项、前端全量 e2e 115 项通过，详见第 25、27 节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
+**2026-12-15 240 当前为显示列配置低风险修复静态版：静态 162 个文件、`index.html` `e9dfd2a2…` → `414944ae…`，web 包 `9e67ecfd…`，后端 JAR `0b165299…`、应用镜像 `sha256:d3f3b58a…` 不变。本次无迁移、Nginx 未改，详见第四十八节；上一版显示列原名称审核修复静态版见第四十七节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
 
 ## 一、运行配置
 
@@ -344,3 +344,189 @@ sudo nginx -t
 - 迁移：部署时先执行 `doc/ruima-demand-migration-20261210-publication-mode.sql`（`rm_demand_publication` 增加 `mode`，默认 `FULL`），再更新后端与前端。
 - Nginx：在通用 `/demand-api` 正则之前插入 `location ~ ^/demand-api/requests/[^/]+/publication/brief$`，关闭 `proxy_buffering`/`proxy_cache`/`gzip`，`proxy_http_version 1.1`、`Connection ""`、读写超时 600 秒；模板已同步 `deploy/test240/nginx.conf`。
 - 240 本次未部署、未重启，数据库与 Nginx 未改动；部署前需按上述顺序执行迁移并 reload Nginx。
+
+## 三十三、2026-12-11 查看权限、完整工单、合并待办与处理时限
+
+- 部署内容：单据查看权限（`view_scope`/`view_leader_only`、`rm_demand.department_keys` 提交快照）、公示改为公开完整工单（`rm_demand_publication.mode`，`FULL/BRIEF`，简要公示 SSE）、待我处理与待我审批合并（`scope=involved`）、经办人处理时限/催办/延期（`due_at`、`extension_*`、`DemandDeadlineJob`）。
+- 迁移：`doc/ruima-demand-migration-20261210-view-scope.sql`、`doc/ruima-demand-migration-20261210-publication-mode.sql`、`doc/ruima-demand-migration-20261211-handler-deadline.sql` 全部 applied（按列是否存在逐项执行，重复部署自动跳过），并创建 `idx_rm_demand_due`。`department_keys` 回填按提交人有效部门执行；240 尚无部门数据，18 条需求保持空值，不影响其余功能，建部门后的新提交会自动写入。
+- Nginx：在通用 `/demand-api` 正则前新增 `location ~ ^/demand-api/requests/[^/]+/publication/brief$`（关闭缓冲/缓存/gzip，读写超时 600 秒）；原配置已备份，`nginx -t` 与 reload 通过。
+- 构建与部署：JAR SHA256 `eedb5d377dfb64f039b72c0d068cd4ca855d5fbdea197160d107c5f259ab02ad`；应用镜像 `sha256:f564aeff…` → `sha256:5b63fd28…`，旧镜像保留 `ruima/survey-test:pre-deadline-20261211-111821`；静态 160 个文件，`index.html` `aad49fd6…` → `930887ce…`，先资源后入口并逐文件 SHA256 校验通过。
+- 备份/报告：`backups/deadline-20261211-111821`（全库转储、旧 JAR、旧镜像 ID、旧静态与 Nginx 配置，root 0600）、`reports/deadline-20261211-111821.json`。
+- 验证：13 个页面 200；`scope=involved`、`involved&status=open`、`scope=managed` 均返回 18 条，`summary?scope=involved`、公示、通知与后台收集单接口 200；未登录访问简要公示 SSE 路由返回业务码 401，说明已到达后端；数据计数 demands 18、forms 2、users 5、`fm_user_form` 6、publications 1 前后一致；其他容器未重启。
+- 合成 API 验收（维护账号，`SYN-VERIFY-DEADLINE-20261211133348`）：录入需求 → 分派 910004 并设时限 `2026-12-13 13:33:50`，详情 `dueStatus=NORMAL`、`dueWarnAt` 提前 24 小时、`canUrge=true`，列表与 `dueStatus=NORMAL` 筛选命中；催办返回 200 且 `urge_count=1`；非经办人申请延期返回业务码 403「仅经办人本人可申请延期」；删除需求返回 200。按精确 ID 清理需求、原答卷、消息、已读、公示、通知与推送，各表残留 0，计数恢复 demands 18、答卷 22、通知 14、推送 16。
+- 未验证：真实账号浏览器登录后的时限标签、批量分派预填、查看权限台账与简要公示生成未在 240 操作（登录由本人完成）；`DemandDeadlineJob` 首个整点提醒与延期审批链路尚无线上数据。
+- 回退：恢复静态目录、切回 `pre-deadline-20261211-111821` 并重启 app；Nginx 恢复备份配置后 reload；新增列与索引保留，不做破坏性删除。
+- 部署来源为本地未提交工作区（与 12-11 待提交改动同批）；尚未推送 GitHub；237 未更新。
+
+## 三十四、2026-12-11 全局管理员配置
+
+- 按用户要求把 RMADMIN（统一登录 `ruima-admin`，映射本地 `ac_user.id=1`）、王浩（910004）、马少卿（910007）设为系统后台（全局）管理员：`secrets/application-test.yml` 的 `ruima.demand` 增加 `"admin-ids": [1, 910004, 910007]`。该文件实际为 JSON 内容、扩展名 `.yml`（YAML 兼容），修改前备份 `secrets/application-test.yml.bak-admin-20261211`（root 0600）。
+- 重启 app 后 40 秒 healthy；维护账号 `capabilities.global=true`、`/demand-api/admin/forms` 200、`/demand/admin` 与 `/demand/home` 200。
+- 未验证：王浩、马少卿、RMADMIN 登录后的后台管理入口需本人登录确认；本地账户 1 原本即为超级管理员（`CommonConstants.SUPER_ADMIN_ID`），配置项为显式兜底。
+- 回退：恢复上述备份并重启 app。
+
+## 三十五、2026-12-11 需求总表合并到需求台账
+
+- 部署内容：需求台账「全部需求」改用 `scope=ledger`，承接原后台「需求总表与公示审核」的全部能力（卡片下钻、分派/公示/更新结果、录入/批量导入、删除、显示列设置、导出）；待我处理去掉三页签，`scope=involved` 收窄为「与我相关」（待办、待我审批、我经办/审批/操作过）；后台管理与单据管理移除需求总表页签，收集单卡片「更多」新增「查看需求」；显示列配置抽为共用组件 `DemandColumnConfig.vue`。
+- 本次无数据库结构变更、无迁移；Nginx 未改动（简要公示 SSE location 沿用第三十三节配置）；仅重建 `ruima-survey-test-app-1` 并替换静态。
+- 构建校验：JAR SHA256 `aebd7c9c49f03ae5fcc7921cc2f59fc2804ac014af6aa5f530414b7362960fe0`；前端 160 个静态文件，`index.html` `930887ce…` → `90d042b5842ff5ddb8aa871896724083b5c83ead5b96bc28edf63bd6a4a94326`，先资源后入口并逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:5b63fd28…` → `sha256:51abcc104bcedd7a506361b8148f1bbd475fd893ce6351e5947e07f5c20523c0`，旧镜像保留 `ruima/survey-test:pre-ledger-20261211-160600`；备份/报告 `ledger-20261211-160600`；13 个页面 200，其他容器未重启。
+- 验证：维护账号 `capabilities.ledger=true`；`scope=ledger` 18 条、`ledger&status=open` 18 条、`summary?scope=ledger` 200、`scope=involved` 18 条、`summary?scope=involved` 200、`scope=managed&status=open` 18 条，台账导出 xlsx 200、5,969 字节；静态 bundle 命中「该收集单全部需求」「需求在需求台账查看与处理」两个新文案。数据计数 demands 18、forms 2、users 5、fm_forms 6、publications 2 前后一致。
+- 测试：后端 205 项（DemandWorkflowTest 162）、前端生产构建与全量 e2e 135 项通过。
+- 未验证：真实账号浏览器登录后的台账处理、经办人视角与删除操作未在 240 人工点击（登录仍由本人完成）；这些路径由 e2e 与后端用例覆盖。
+- 回退：从 `backups/ledger-20261211-160600` 恢复静态，切回 `ruima/survey-test:pre-ledger-20261211-160600` 并重启 app；无数据库变更。
+- 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。
+
+## 三十六、2026-12-11 待我处理追溯与台账单据内切换
+
+- 功能：待我处理补充“我处理过的”追溯——纳入「更新处理结果」等 `EVENT` 操作记录，并新增经办历史，需求改派后原经办人仍能查到；需求台账去掉顶层「已公示 / 全部需求」页签，顶层只列收集单卡片，进入单据后切换两个页签，返回时清理 `form/tab`。
+- 迁移：执行 `doc/ruima-demand-migration-20261211-handler-history.sql`，创建 `rm_demand_handler_history` 并按当前经办人回填；240 迁移前 0 行、回填后 1 行（`4354eeb5…` → `910004`，`assigned_by` 为空）。本次无其他数据库变更，Nginx 未改动。
+- 构建校验：JAR SHA256 `ffa2d0f68cc5481d33e8e5e0e79656116886690fa1fe619298e4c62bd369816f`；前端 160 个静态文件，`index.html` `90d042b5…` → `eb30cd792ee7b431cf68ccdb14e40d8aa5c3a4a414809d38802909fd47ed3ab7`，先资源后入口并逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:51abcc10…` → `sha256:26a00bdbefbd7093878dae64ede9171d334b934e83a93db2f5ebf340525d9fd5`，旧镜像保留 `ruima/survey-test:pre-ledger2-20261211-170135`；备份/报告 `ledger2-20261211-170135`；13 个页面 200，容器 healthy，其他容器未重启。
+- 验证：维护账号 `capabilities.ledger=true`；`scope=ledger` 18 条、`ledger&status=open` 16 条、`summary?scope=ledger` 200、`scope=involved` 16 条、`summary?scope=involved` 200、`scope=managed&status=open` 16 条，台账导出 xlsx 200、5,974 字节；静态 bundle 命中「选择收集单，查看已公示或全部需求」「该收集单全部需求；可在此处理」；数据计数 demands 18、forms 2、users 5、fm_forms 6、publications 2 前后一致；`rm_demand_handler_history` 1 行，`EVENT` 消息作者 910007 共 2 条。
+- 测试：后端 207 项（DemandWorkflowTest 164，新增改派历史与结果更新追溯 2 项）、前端生产构建与全量 e2e 136 项通过。
+- 首次部署在迁移前因脚本缺少 `mysql_exec` 抛 `NameError` 中止，未执行任何变更；复核旧 JAR `aebd7c9c…`、旧静态 `90d042b5…` 与容器健康后修复重试成功。
+- 未验证：真实账号登录后的「与我相关」历史追溯、单据内页签切换与返回未在 240 人工点击；这些路径由后端用例与 e2e 覆盖。
+- 回退：从 `backups/ledger2-20261211-170135` 恢复静态，切回 `ruima/survey-test:pre-ledger2-20261211-170135` 并重启 app；新表保留，不做破坏性删除。
+- 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。
+
+## 三十七、2026-12-11 待我处理恢复待处理/已处理页签
+
+- 功能：「待我处理」进入收集单后恢复「待处理 / 已处理 / 全部」三个页签，默认待处理；后端 `scope=involved&view=pending|handled`，已处理为我处理过且当前不在待办里的需求，与待处理互斥；批量分派、催办、公示、跳过与更新结果只在待处理页，导出随页签命名。
+- 迁移：无数据库变更；Nginx 未改动。
+- 构建校验：JAR SHA256 `9e14bc0b223470a7e3545bd629ec3bab247cf180855bdeeb62c87ef849cf8f79`；前端 160 个静态文件，`index.html` `eb30cd79…` → `6c89febdc3a98236a7bdce4f56566d8977cedfbc7fb3e558ba31661e2d16f954`，先资源后入口并逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:26a00bdb…` → `sha256:4b27fbe063ffb78cd0277c8fd9207aee1c5dcb077e98c2565e77ef5214919e72`，旧镜像保留 `ruima/survey-test:pre-pendingtabs-20261211-220358`；备份/报告 `pendingtabs-20261211-220358`；13 个页面 200，容器 healthy，其他容器未重启（containersChanged 为空）。
+- 验证：维护账号 `capabilities.ledger=true`、待办 16；`scope=involved` 16 条，`view=pending` 16 条、`view=handled` 0 条，满足 `pending + handled = involved`（维护账号无本人经办/审批/操作记录，故已处理为空）；`summary?scope=involved`、`scope=ledger`（18 条）、`ledger&status=open`（16 条）、`managed&status=open`（16 条）均 200；`export/requests?scope=involved&view=pending` 200、5,680 字节，台账导出 200、5,974 字节；静态 bundle 命中「暂无待处理需求」「暂无已处理记录」。
+- 测试：后端 209 项（DemandWorkflowTest 166）、前端生产构建与全量 e2e 137 项中 136 项通过（1 项为台账改写遗留的既有失败，与本次无关）。
+- 未验证：真实账号登录后的页签切换、已处理列表与批量隐藏未在 240 人工点击（登录由本人完成）；这些路径由后端用例与 e2e 覆盖。
+- 回退：从 `backups/pendingtabs-20261211-220358` 恢复静态，切回 `ruima/survey-test:pre-pendingtabs-20261211-220358` 并重启 app；无数据库变更。
+- 部署来源为本地未提交工作区；尚未推送 GitHub；237 未更新。
+
+## 三十八、2026-12-13 附件点击预览与显式下载
+
+- 功能：需求详情附件的缩略图、文档图标和文件名由“点击下载”改为打开预览弹窗；图片显示大图，PDF 内嵌 iframe（后端附件接口固定返回 `application/octet-stream`，前端重新包装为 `application/pdf`），Word/Excel 等不可内嵌类型提示“该文件类型不支持在线预览，请下载后查看”。每个附件行新增独立「下载」按钮，只有点击它才触发授权下载；坏附件仍显示“未上传成功”且不可点击。
+- 本次仅替换前端静态：无数据库迁移，Nginx 未改，应用容器未重建或重启；后端沿用分派提醒版 JAR `22dcbf8f…`、应用镜像 `sha256:f187a852…`。
+- 构建校验：前端 160 个静态文件，`index.html` SHA256 `859e0ae13185a3f483d9addb8fe56aae469f7badfd35f58918e85032efab17fe`（部署前 `3b5ac11c…`），web 包 SHA256 `7d530e15970c9c3b36c99a33742b6ccf574eb327f659643b76698c7f54d7fe16`；先资源后入口并逐文件 SHA256 校验通过；线上 `chunk-0ab9fa6d.4d8c65fb.js` 与 `chunk-0ab9fa6d.dc5e954a.css` 命中 `该文件类型不支持在线预览`、`attachment-preview-frame`、`attachment-download-btn`、`previewKindOf`、`预览附件`。
+- 验证：13 个页面 200；维护账号 `capabilities` 200，`scope=involved` 16 条、`view=pending` 16 条、`view=handled` 0 条、`summary?scope=involved` 200；数据计数 demands 18、forms 2、users 5、`fm_user_form` 6、publications 2 前后一致；容器列表无变化。
+- 测试：前端生产构建通过，附件用例（点击文件名预览、PDF iframe、docx 不支持提示与请求次数、下载按钮才请求）通过；全量 e2e 137/138 通过（唯一失败为既有台账鉴权用例）。
+- 未验证：真实账号登录后的浏览器点击与 PDF 渲染未在 240 人工操作（登录由本人完成），由本地 e2e 与线上 bundle 标记覆盖。
+- 回退：从 `backups/attachment-preview-20261213-183951` 恢复静态目录即可，无需切换镜像或重启应用；报告 `reports/attachment-preview-20261213-183951.json`。
+- 部署来源为本地未提交工作区；代码未提交、未推送；237 未更新。
+
+## 三十九、2026-12-13 分派空选校验与显式取消
+
+- 功能：保存分派时，当前无经办人且未选择经办人，后端返回 409「请选择经办人后再分派」，不写时间线、不写分派消息；已有经办人时清空选择保存才表示取消分派，清除处理时限与延期并记录一条「取消经办分派」。前端在调用接口前先提示“请选择经办人”。
+- 后端：JAR `646d302e…`（部署前 `22dcbf8f…`），应用镜像 `sha256:f187a852…` → `sha256:9e2d5bab…`，回退标签 `ruima/survey-test:pre-assign-guard-20261213-192645`；无数据库迁移，Nginx 未改。
+- 静态：160 个文件，web 包 SHA256 `6440ed67…`，`index.html` `859e0ae1…` → `5ddd6aa4…`；先资源后入口并逐文件 SHA256 校验通过。
+- 数据清理：部署前核对 `rm_demand_handler_history` 无记录（`historyBefore=0`），确认 `REQ-20261205-1EFCFC98` 的 4 条「取消经办分派」为误写后删除；messages 14 → 10，demands 18、forms 2、users 5、`fm_user_form` 6、publications 2 不变。
+- 验证：13 个页面 200；`capabilities` 200，`scope=involved` 与 `view=pending` 均 16 条，`view=handled` 0 条；空分派接口返回业务 `code=409`「请选择经办人后再分派」；容器列表无变化。
+- 测试：后端 212 项通过（新增空分派拒绝与已有经办人取消场景）；前端生产构建通过，新增分派 e2e 通过（空选提示且不调用接口、清空已有经办人发送 `handlerId:null`）。
+- 未验证：真实账号登录后的分派点击未在 240 通过浏览器人工操作，由接口 409 与本地 e2e 覆盖。
+- 回退：从 `backups/assign-guard-20261213-192645` 恢复 JAR、静态目录并切回旧镜像标签；报告 `reports/assign-guard-20261213-192645.json`。
+- 部署来源为本地未提交工作区；代码未提交、未推送；237 未更新。
+
+## 四十、2026-12-13 删除权限收紧与收集单页签化
+
+- 权限：需求删除、单条公示删除、整批删除本收集单公示、收集单删除与回收站恢复仅全局管理员；单据管理员保留公示归档/恢复与收集单作废/恢复。前端入口按 `demandState.global` 隐藏，后端 `deleteDemand`、`deletePublication`、`deleteCollection`、`restoreCollection` 统一 `requireGlobalAdmin`；删除需求保留原答卷，删除公示保留需求，删除收集单仍进入回收站。
+- 界面：单据管理/后台管理的收集单改为列表/详情两态，卡片入口「权限与设置」「设计与发布」，详情按「基本设置 / 轮次与必填 / 成员与权限 / 处理时限 / 显示列 / 需求与公示」6 个页签组织；`?form=<key>&tab=<basic|rounds|members|deadline|columns|data>` 支持刷新和浏览器前进后退；成员与显示列在页签内嵌，列配置抽为 `DemandColumnConfigPanel.vue`，需求台账弹窗继续复用。
+- 本次无数据库结构变更、无迁移；Nginx 未改动；仅重建 `ruima-survey-test-app-1` 并替换静态。
+- 构建校验：后端 212 项通过；JAR SHA256 `886c0a6b5c66eb113969147d2975c226d5c6157a1dcbf16849b3cd87bb90a7e4`；前端 160 个静态文件，`index.html` SHA256 `63fd7e1962bdf9e3526ee025afd7bc75342cf2e98885b83b6388d97e49e5b3a1`（旧 `5ddd6aa4…`），web 包 `c66782b1…`，主包 `js/app.181d92f7.js`，页签 chunk `js/chunk-a42e9306.808dbab1.js`；先资源后入口并逐文件 SHA256 校验通过。
+- 部署：应用镜像 `sha256:9e2d5bab1c4b2bce2b75568a3951f2cdd83f159858979efcd2b867dbd5eb0250` → `sha256:378dcc7d2a4cd87a6c79769baa586c03ce98aa2852c274c3fac765de3196cc6c`；旧镜像保留 `ruima/survey-test:pre-tabs-perm-20261213-215148`；备份/报告 `tabs-perm-20261213-215148`；容器 healthy，其他容器未重启（containersChanged 为空）。
+- 验证：13 个页面 200；`capabilities`、`scope=involved`（16 条）、`view=pending`（16 条）、`view=handled`（0 条）、`scope=ledger`（18 条）、`/admin/forms` 均 200；未登录删除接口返回业务码 401；静态新 bundle 命中 6 个页签、「权限与设置」「返回收集单」「删除收集单」等文案，资源文件 HTTP 200；数据计数 demands 18、forms 2、users 5、fm_user_form 6、publications 4、messages 12、notices 28、ACL 3 前后一致；未创建合成数据。
+- 测试：后端 212 项（DemandWorkflowTest 168、DemandPushTest 14、DemandRateLimitTest 3、Oidc 4、AI 23）通过；前端生产构建与全量 e2e 146/147 通过（唯一失败为既有台账鉴权用例）。
+- 未验证：真实账号登录后的页签切换、基本/时限保存与管理员删除按钮隐藏未在 240 浏览器人工点击（登录由本人完成），由本地 e2e 与后端 403 用例覆盖。
+- 回退：从备份恢复 JAR、静态目录，切回 `ruima/survey-test:pre-tabs-perm-20261213-215148` 并重启 app；无数据库变更；报告 `reports/tabs-perm-20261213-215148.json`。
+- 部署来源为本地未提交工作区；代码未提交、未推送；237 未更新。
+
+## 四十一、2026-12-14 需求详情居中弹窗工作台
+
+- 界面：需求详情由右侧 `el-drawer` 改为居中 `el-dialog`（桌面最大 1180px、内容区 `min(84vh, 840px)`，≤767px 全屏）；左侧内容独立滚动、右侧 340px 统一时间线，≤1200px 时间线 300px，≤960px 切换「需求内容 / 处理记录」。新增常驻「处理状态」卡，直接显示经办人与处理时限、采纳与实施、公示状态；提交追问、发布回复、经办分派、申请延期、延期审批、采纳与实施、内部公示改为按钮打开独立操作弹窗，附件预览继续为嵌套弹窗。只收集详情不显示处理状态卡与处理入口。
+- 本次仅替换前端静态：无数据库结构变更、无迁移；Nginx 未改动；应用容器未重建或重启；后端沿用 JAR `886c0a6b5c66eb113969147d2975c226d5c6157a1dcbf16849b3cd87bb90a7e4`、应用镜像 `sha256:378dcc7d2a4cd87a6c79769baa586c03ee98aa2852c274c3fac765de3196cc6c`。
+- 构建校验：前端生产构建通过，160 个静态文件；`index.html` SHA256 `63fd7e1962bdf9e3526ee025afd7bc75342cf2e98885b83b6388d97e49e5b3a1` → `10e5b9edc1abfe030a8f1c3d650adc196b22ea5529fb8fe2dd3669092b933154`；发布包 SHA256 `c3a9b649bb3cf9ba740e722d7d65e3150c2324cccf0217f2705376c4686d7dc4`，清单 SHA256 `b26c4dda9e00e72429e0a192041eff73ad47f75fb9ae493d0a442217210b275a`。
+- 部署：备份 `backups/20261214-102628/static`（593 个文件，权限 0700）；staging `staging/20261214-102628` 160 个文件校验通过；先替换 159 个资源文件并逐文件 SHA256 校验，再原子切换 `index.html`，完整清单 160/160 通过，无残留临时入口文件。
+- 验证：13 个页面（`/`、`/demand/home`、`/demand/mine`、`/demand/pending`、`/demand/publications`、`/demand/admin`、`/demand/manage`、`/demand/users`、`/demand/messages`、`/demand/dingtalk`、`/demand/lookup`、`/login/entry`、`/project/my`）均 200；线上 `js/chunk-93ca8252.25e6ad8a.js` 与 `css/chunk-97519d16.fb42ff3b.css` 200，命中 `demand-detail-dialog`、「处理状态」「未设置处理时限」「采纳与实施」「公示状态」、`data-detail-action` 与 `demand-action-dialog`；线上入口哈希与 `10e5b9ed…` 一致；app 容器 `ruima/survey-test:20261113` healthy、db 容器 healthy，均未重启；数据计数 demands 18、forms 2、fm_user_form 6、users 5、publications 4、messages 14、notices 29 前后一致。
+- 测试：前端生产构建通过；全量 e2e 149/150 通过，唯一失败为既有台账鉴权用例（`assigned admin uses document management and no role grant`），与本次改动无关；1024/960/320 弹窗边界与状态卡、延期申请定向用例通过，截图见 `test-results/detail-*.png`。
+- 未验证：真实账号登录后的详情弹窗、操作弹窗与附件预览未在 240 浏览器人工点击（登录由本人完成），由本地 e2e、线上 bundle 标记与接口回归覆盖。
+- 回退：从 `backups/20261214-102628/static` 恢复静态目录即可，无需切换镜像或重启应用；报告 `reports/detail-dialog-20261214-102628.json`。
+- 部署来源为本地未提交工作区；代码未提交、未推送；237 未更新。
+
+## 四十二、2026-12-14 详情窗口精修与列表内容摘要
+
+- 界面：详情头部压缩为紧凑 Grid，主标题改为收集单名称，请求编号与元信息同组，操作按钮并入头部，右上角新增最大化/还原；详情与操作弹窗支持拖动半透明、最大化与关闭重开复位；列表「需求」列改为按全部字段生成的内容摘要，无摘要回退原标题，详情弹窗不展示摘要。
+- 后端：`DemandFormFields.overview` 按全部字段生成摘要；`DemandWorkflow.applyColumnValues` 与 `applyOverviews` 分别给需求列表和公示列表写入 `overview`；不改 `title` 生成、通知、导出字段与关键字搜索。无数据库结构变更、无迁移。
+- 构建校验：后端 213 项通过（DemandWorkflowTest 169、DemandPushTest 14、DemandRateLimitTest 3、Oidc 4、AI 23），JAR SHA256 `fc319f72c8ea8e000ce71a6f2eef8f293c852823f7ff03949113d587717fc719`；前端生产构建 160 个文件，`index.html` SHA256 `8adcfb0324b63d46c0001aad49892ccca233a9d3883e3534574f56e7ca95fab1`，web 包 `4a2337af…`；全量 e2e 152/153（唯一失败为既有台账鉴权用例）。
+- 部署：备份/报告 `window-overview-20261214-123225`，staging `staging/window-overview-20261214-123225`；应用镜像 `sha256:378dcc7d…` → `sha256:a46ccde7…`，回退标签 `ruima/survey-test:pre-window-overview-20261214-123225`；db 容器未重启，其他容器未变化。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `8adcfb03…` 一致；新 app 与 chunk 资源 200；`scope=involved` 16 条、`scope=ledger` 18 条、公示 3 条，`overview` 键全部存在且非空（16/16、18/18、3/3）；数据计数 18/2/5/6/4/14/29/3 前后一致；`compose.yaml`、Dockerfile、Nginx vhost、`application-test.yml` 哈希前后一致；未创建合成数据。
+- 未验证：真实账号登录后的最大化、拖动与摘要列未在 240 浏览器人工点击（登录由本人完成），由本地 e2e、线上 bundle 标记与接口回归覆盖。
+- 回退：`docker tag ruima/survey-test:pre-window-overview-20261214-123225 ruima/survey-test:20261113`；从 `backups/window-overview-20261214-123225/` 恢复 build/release JAR 与 `web.tar.gz`（index 最后写）；`docker compose -f /data/apps/ruima-survey-test/compose.yaml up -d --no-deps --force-recreate app`；等 healthy 后校验 index 回到 `10e5b9ed…`、JAR 回到 `886c0a6b…`、镜像回到 `378dcc7d…`。`db.sql` 仅作灾难恢复，需指定隔离库。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十三、2026-12-14 需求弹窗拖动修复与尺寸调整
+
+- 界面：修复详情弹窗 `destroy-on-close` 关闭后 Element 重建 `.el-dialog`、`v-dialog-window` 仍向旧节点派发事件导致重开无法拖动的问题；指令改为监听稳定的 `.el-dialog__wrapper`，按下时实时解析当前 `.el-dialog`，并补 `componentUpdated` 兜底。窗口头增加 `touch-action:none` 与 `el-icon-rank` 拖动握把，触摸设备可拖。详情与操作弹窗新增右下角缩放手柄：详情最小 720×420、操作弹窗最小 420×300，左上角锚定，视口保留 8px 安全边距，最大化/移动端禁用；尺寸存于 wrapper 的 `data-demand-window-resized` 属性与 CSS 变量，关闭重开保持、最大化让位、还原恢复。
+- 本次仅替换前端静态：无后端代码、数据库结构、迁移、JAR、应用镜像、容器或 Nginx 变更；后端沿用 JAR `fc319f72c8ea8e000ce71a6f2eef8f293c852823f7ff03949113d587717fc719`、应用镜像 `sha256:a46ccde7…`。
+- 构建校验：前端生产构建 160 个文件，`index.html` SHA256 `8adcfb0324b63d46c0001aad49892ccca233a9d3883e3534574f56e7ca95fab1` → `dc5814a32c285552fe4fdca8d65ecd7e4487bbcce6c77985efa2fb2a949b9e95`；web 包 SHA256 `e0ef1d03ca3685b65aa96c7b6df23c838f9a4b27a571aaad98c63205c1fe3fbb`。新包命中 `data-demand-window-resizable`、`data-demand-window-resized`、`demand-window-grip`、`is-resizing`、`touch-action`，分布为 `css/chunk-1b2703f0.12086555.css` 与 `js/app.cc9fa8d4.js` / `js/chunk-45f381df.fb126f5b.js`。
+- 部署：备份/报告 `window-resize-20261214-135537`，staging `staging/window-resize-20261214-135537`；先替换 159 个非入口资源并逐文件 SHA256 校验，再原子替换 `index.html`；完整清单 160/160 通过，无残留 `.part` 文件；部署前后 `docker ps` 容器快照与四份配置哈希一致。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `dc5814a3…` 一致；新 CSS/JS 资源 200；`/demand-api/capabilities`、`scope=involved`、公示接口均 200；app 与 db 容器 healthy，未重启；未做数据库写入。
+- 测试：前端生产构建通过；窗口定向用例 7/7；需求套件 148/149，全量所有 spec 155/156；唯一失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。新增关闭重开再拖、CDP 触摸拖动、详情缩放/尺寸记忆/最大化还原、操作弹窗缩放用例；截图 `test-results/detail-dialog-resized.png`、`test-results/detail-action-resized.png`、`test-results/detail-dialog-touch-drag.png`。
+- 未验证：真实账号登录后的拖动、缩放与触摸操作未在 240 浏览器人工点击（登录由本人完成），由本地 e2e、线上 bundle 标记与接口回归覆盖。
+- 回退：从 `backups/window-resize-20261214-135537/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换镜像、JAR 或重启应用；报告 `reports/window-resize-20261214-135537.json`。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十四、2026-12-14 手机端体验精修与时间线节点修复
+
+- 界面：`Shell.vue` 在 ≤767px 隐藏账号名与退出文字，头像改为账号下拉菜单，品牌名不再被截断；列表工具栏改为“搜索 + 筛选/导出/更多”，采纳结果、实施进度、处理时限、提报日期进入内联筛选面板，录入/批量导入/显示列/归档/删除收进「更多」，导出保留一键入口；收集单封面手机端压为 44px 品牌色标签条并隐藏骨架图案。`DemandDetail.vue` 手机端重排标题、编号、元信息与标签，操作按钮改 40px 胶囊并使用“延期/采纳/公示”短文案，处理状态与需求内容在 ≥360px 双列、≤359px 堆叠，操作弹窗正文 14px、正式回复/内部备注等宽、底部按钮一行三等分；修复 `.detail-feed` 负 margin 覆盖 `.detail-timeline-scroll` 补偿导致时间线节点被裁切，节点改为 10px 品牌蓝并完整落在左侧留白。桌面布局、拖动/缩放、后端接口与权限逻辑未改。
+- 本次仅替换前端静态：无后端代码、数据库结构、迁移、JAR、应用镜像、容器或 Nginx 变更；后端沿用 JAR `fc319f72c8ea8e000ce71a6f2eef8f293c852823f7ff03949113d587717fc719`、应用镜像 `sha256:a46ccde7…`。
+- 构建校验：前端生产构建 160 个文件，`index.html` SHA256 `dc5814a32c285552fe4fdca8d65ecd7e4487bbcce6c77985efa2fb2a949b9e95` → `112e80bd9f65b66775d088a64c682e05c5c5cc1eba2ec123819afec371aa504e`；web 包 SHA256 `e5a17da48a7e9a73d767f6bd165256708f7bb11cf55199084855d62f51137971`。新包命中 `demand-toolbar-search`、`demand-filter-panel`、`header-account-menu`、`demand-filter-count`、`demand-mobile-only`、`data-demand-window-resizable`、`--side-pad-left` 等标记。
+- 部署：备份/报告 `mobile-polish-20261214-151920`，staging `staging/mobile-polish-20261214-151920`；先替换 159 个非入口资源并逐文件 SHA256 校验，再原子替换 `index.html`；完整清单 160/160 通过，无残留 `.part` 文件；部署前后 `docker ps` 容器快照与四份配置哈希一致。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `112e80bd…` 一致；新 CSS/JS 资源 200；`/demand-api/capabilities`、`scope=involved`、公示接口均 200；app 与 db 容器 healthy，未重启；未做数据库写入。
+- 测试：前端生产构建通过；手机端定向 7/7；全量所有 spec 157/158；唯一失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。新增/更新品牌全名与账号菜单、筛选默认收起与展开、390 双列、时间线节点裁剪盒内、底部按钮单行、封面 44px 断言；截图 `test-results/mobile-home-320.png`、`mobile-pending-filters-320.png`、`mobile-detail-content-320.png`、`mobile-detail-content-390.png`、`mobile-action-reply-320.png`、`mobile-publication-card-320.png`。
+- 未验证：真实账号登录后的手机端点击未在 240 浏览器人工执行（登录由本人完成），由本地 e2e、线上 bundle 标记与接口回归覆盖。
+- 回退：从 `backups/mobile-polish-20261214-151920/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换镜像、JAR 或重启应用；报告 `reports/mobile-polish-20261214-151920.json`。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十五、2026-12-14 显示列命名、必填统计、首页排序与主管默认查看合并版
+
+- 功能：显示列支持固定首列与已选列自定义名称（`rm_demand_form.column_config` 保存 `{"columns":[...],"labels":{...}}`，兼容旧 key 数组，无数据库迁移）；收集单设置新增「必填统计」独立页签、单成员提醒与一键提醒未提交；`form.sort` 纳入平台可授予权限；启用主管审批的收集单，部门主管默认只读查看本部门及下级需求；沿用未部署的弹窗居中/拖动缩放、待我处理按钮间距与手机端精修。后端接口新增/调整：`DemandPermissions.FORM_SORT`、`DemandRequired.remind`、`POST /admin/forms/{key}/required-members/remind`、`DemandAccess.addApprovalLeaderViews`、`DemandColumnConfig` 的 `label/defaultLabel` 与 `columns/labels` 解析。
+- 构建校验：后端 `mvn -B -pl tduck-api -am package` 通过，218 项测试（DemandWorkflowTest 174、DemandPushTest 14、DemandRateLimitTest 3、OidcIdentityServiceTest 4、AI 23），JAR SHA256 `fc319f72c8ea8e000ce71a6f2eef8f293c852823f7ff03949113d587717fc719` → `0b1652992ea07726b617c707c3ad41fb3702f8d0d36f7866ac02153ec9eff584`；前端生产构建 160 个文件、`index.html` SHA256 `112e80bd9f65b66775d088a64c682e05c5c5cc1eba2ec123819afec371aa504e` → `a121b96ee3b7d77d9960b6b5ab20f4a2b892fc556eb8ca238d835985f54ca9c7`，web 包 `bfa4116c133d46a30400f19456b6f829ec19cf8845da07e91066a34cba01f15a`；新包命中「调整表头显示名称」「必填统计」「一键提醒未提交」「首页排序」「固定首列」「改名」「主管审批」「demand-filter-panel」「data-demand-window-resizable」「demand-detail-dialog」等标记。
+- 测试：后端 218 项通过；前端显示列定向 e2e 7/7 通过；全量 e2e 169 项中 167 项通过，其中 1 项首页过渡宽度计时波动用例单独复跑通过，唯一持续失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。日志保留于本地 `.tools/e2e-20261214-column-labels-focused.log`、`.tools/e2e-20261214-column-labels-full.log`、`.tools/e2e-20261214-column-labels-rerun-home.log`。
+- 部署：备份/报告/回退标签 `column-labels-20261214-223624`（备份 `/data/apps/ruima-survey-test/backups/column-labels-20261214-223624`，staging `staging/column-labels-20261214-223624`，报告 `reports/column-labels-20261214-223624.json`，回退镜像标签 `ruima/survey-test:pre-column-labels-20261214-223624`）；旧镜像 `sha256:a46ccde7df2649afef4bb2f7d48282b3f8820dd6df9b4df29ab07a31a10b9c66` → 新镜像 `sha256:d3f3b58aa437b058c9399e73bc711d2070922b629abb9e8cfcab06efbb684bb9`，app 容器重建后 healthy。`compose.yaml`、`build/Dockerfile`、Nginx vhost、`secrets/application-test.yml` 四份配置哈希前后一致；39 个容器快照中仅 `ruima-survey-test-app-1` 变化，数据库未重启；静态先 staging 校验，再逐个原子替换 159 个非入口资源并最后原子替换 `index.html`，160/160 文件 SHA256 通过、无残余 `.part`。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `a121b96e…` 一致；新资源 `js/chunk-0907e64a.ad84408d.js` 200；`/demand-api/capabilities` 返回 `formSort=true` 且全局管理员为 true；`scope=involved` 16、`view=pending` 16、`view=handled` 0、台账 18，`adminForms` 与公示接口均 200；两个已配置收集单 `Dzd7Wxjt`、`EpA5AG0f` 的 `column-config` 均返回 `defaultLabel` 且 `title` 首列；`required-members` 检查 1 名必填成员含 `remindedToday`；未登录删除返回 401；部署前后数据计数一致（demands 18、forms 2、users 5、fm_forms 6、publications 4、messages 14、notices 29、acl 3），未做数据库写入与合成数据。
+- 未验证：真实账号登录后的浏览器人工点击未在 240 执行（登录由本人完成），真实钉钉消息发送未执行（240 钉钉配置默认关闭），手动提醒写接口未在线上实际触发；由本地 e2e、线上 bundle 标记与只读接口冒烟覆盖。
+- 回退：保留旧镜像标签 `ruima/survey-test:pre-column-labels-20261214-223624`、旧 JAR/旧静态/数据库与配置备份在 `backups/column-labels-20261214-223624`；需要回退时用旧镜像标签重建 app 并恢复静态 `web.tar.gz`（`index.html` 最后写），无需执行 SQL 迁移。脚本内置失败自动回滚未触发。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十六、2026-12-14 显示列改名后显示原名称
+
+- 界面：`DemandColumnConfigPanel.vue` 在固定首列「需求」与已选列的自定义名称不同于默认名称时，于名称下方显示「原名：默认名称」（12px 灰字，长名称可换行不截断）；清空恢复默认、改名回默认或「恢复默认」后隐藏；行内编辑时随输入实时显示原名称。输入框 Enter 兼容中文输入法组合态（`composing`、`isComposing`、keyCode 229），Esc 改用 `keydown.stop.prevent` 仅取消编辑，不再冒泡关闭外层显示列对话框。显示列网格轨道改为 `minmax(0, 1fr)`，左右列容器补 `min-width: 0`，修复长题目名在 320px 窄屏撑破面板。`tests/demand.spec.cjs` 的 mock 支持 `adminFieldOptions`，新增已保存自定义名称显示原名称测试，并扩展固定/已选列改名、旧配置兼容、恢复默认、320px 长原名称无溢出及对话框内 Esc 不关闭断言。
+- 构建校验：前端生产构建 160 个文件，`index.html` SHA256 `a121b96ee3b7d77d9960b6b5ab20f4a2b892fc556eb8ca238d835985f54ca9c7` → `85476f4bb9839ced02505152e7e53220e8199fd7edf82fa507a5cff2ceb262e9`，web 包 `9a711a30898134ab505592a821b011778bc0a1195d1edd95f2ed4fbb60467114`；后端 JAR `0b165299…` 与应用镜像 `sha256:d3f3b58a…` 不变。新包命中「改名后会同时显示原名称」「原名：」及既有「调整表头显示名称」「必填统计」「一键提醒未提交」「首页排序」「固定首列」「改名」等标记。
+- 测试：显示列定向 e2e 8/8 通过（含原名称展示、旧配置兼容、恢复默认、320px 长名称无溢出与对话框 Esc 断言）；全量 e2e 170 项中 169 项通过，唯一失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。
+- 部署：备份/报告 `column-origin-20261214-233733`（备份 `/data/apps/ruima-survey-test/backups/column-origin-20261214-233733`，staging `staging/column-origin-20261214-233733`，报告 `reports/column-origin-20261214-233733.json`）；四份配置哈希前后一致；39 个容器快照完全一致，无容器重启，app 与 db 保持 healthy；JAR 与镜像哈希前后一致；静态先 staging 校验，再逐个原子替换 159 个非入口资源并最后原子替换 `index.html`，160/160 文件 SHA256 通过、无残余 `.part`。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `85476f4b…` 一致；新标记资源 `js/chunk-1e802033.94856f72.js` 200；`/demand-api/capabilities` 返回 `formSort=true`，`scope=involved` 16、`view=pending` 16、`view=handled` 0、台账 18，`adminForms`、公示、`column-config`（含 `defaultLabel` 且 `title` 首列）、`required-members`（含 `remindedToday`）与未登录删除 401 冒烟均通过；部署前后数据计数一致（demands 18、forms 2、users 5、fm_forms 6、publications 4、messages 14、notices 29、acl 3），未写数据库与合成数据。
+- 未验证：真实账号登录后的浏览器点击及中文输入法组合态未在 240 人工执行（登录由本人完成），由本地 e2e、线上 bundle 标记与只读接口冒烟覆盖。
+- 回退：从 `backups/column-origin-20261214-233733/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换 JAR/镜像或重启应用；报告 `reports/column-origin-20261214-233733.json`。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十七、2026-12-15 显示列原名称审核修复
+
+- 审核修复：`DemandColumnConfigPanel.vue` 输入框 IME 组合态改为 `startComposition`/`endComposition`/`clearCompositionGuard` 方法，记录 `compositionEndedAt`，`handleEnter` 忽略组合结束 80ms 内紧邻的确认 Enter，`keyup` 清除守卫，兼容 Safari/iOS 先 `compositionend` 后派发 Enter `keydown` 的顺序；`beginEdit`/`commitEdit`/`cancelEdit` 重置组合态与时间戳。`frontend/docs/瑞玛需求界面.md` FAQ 明确原名称仅在显示列设置中显示。
+- 测试补充：`tests/demand.spec.cjs` 新增 IME 组合态用例（覆盖 `keyCode 229`/`isComposing` 与 `compositionend` 后紧邻 Enter 两种顺序）和输入后直接点击保存的失焦提交用例；显示列定向 e2e 10/10 通过；全量 e2e 172 项中 170 项通过，其中既有移动端详情按钮高度断言因时序波动失败 1 次、单独复跑通过，唯一持续失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。日志保留于本地 `.tools/e2e-20261215-origin-name-review-focused.log`、`.tools/e2e-20261215-origin-name-review-full.log`、`.tools/e2e-20261215-origin-name-review-rerun-mobile.log`。
+- 构建校验：前端生产构建 162 个文件，`index.html` SHA256 `85476f4bb9839ced02505152e7e53220e8199fd7edf82fa507a5cff2ceb262e9` → `e9dfd2a29146b24cb3f4650931f1f618231fbc275f98537c85d55bcda52a52b8`，web 包 `62f482db947838e507d4fec88690f4a36083331641f647b431a1968d41924f83`；后端 JAR `0b165299…` 与应用镜像 `sha256:d3f3b58a…` 不变。新包命中「compositionEndedAt」「改名后会同时显示原名称」「原名：」及既有「调整表头显示名称」「必填统计」「一键提醒未提交」「首页排序」「固定首列」「改名」等标记。
+- 部署：备份/报告 `column-origin-review-20261215-002738`（备份 `/data/apps/ruima-survey-test/backups/column-origin-review-20261215-002738`，staging `staging/column-origin-review-20261215-002738`，报告 `reports/column-origin-review-20261215-002738.json`）；四份配置哈希前后一致；39 个容器快照完全一致，无容器重启，app 与 db 保持 healthy；JAR 与镜像哈希前后一致；静态先 staging 校验，再逐个原子替换 161 个非入口资源并最后原子替换 `index.html`，162/162 文件 SHA256 通过、无残余 `.part`。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `e9dfd2a2…` 一致；新标记资源 `js/chunk-441b3d43.57998dd3.js` 200；`/demand-api/capabilities` 返回 `formSort=true`，`scope=involved` 17、`view=pending` 17、`view=handled` 0、台账 19，`adminForms`、公示、`column-config`（含 `defaultLabel` 且 `title` 首列）、`required-members`（含 `remindedToday`）与未登录删除 401 冒烟均通过；部署前后数据计数一致（demands 19、forms 2、users 5、fm_forms 6、publications 5、messages 19、notices 37、acl 3），未写数据库与合成数据。
+- 未验证：真实账号登录后的浏览器点击及真实中文输入法（含 Safari/iOS）未在 240 人工执行（登录由本人完成），由本地 e2e 组合态事件用例、线上 bundle 标记与只读接口冒烟覆盖。
+- 回退：从 `backups/column-origin-review-20261215-002738/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换 JAR/镜像或重启应用；报告 `reports/column-origin-review-20261215-002738.json`。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十八、2026-12-15 显示列配置低风险修复
+
+- 仅标题列配置：`DemandColumnConfigPanel.vue` 加载时按 `rawColumns.length` 区分已返回配置与未返回配置，配置仅含 `title` 时保留空 `selectedColumns` 并显示“请从左侧加入字段”空状态，不再回显默认列；保存移除“请至少选择一列”校验，允许提交 `columns: ["title"]` 与自定义 `labels`，`恢复默认` 仍可恢复默认列。
+- 加载失败保护：新增 `loadStatus`（idle/loading/ready/error）。加载中显示加载态；接口失败时显示 `el-alert`「显示列配置加载失败」及说明文字和「重新加载」按钮，隐藏配置面板/保存/恢复默认操作，`save()` 增加非 ready 守卫；重试成功后正常回显配置，不再静默回退默认列或允许覆盖既有配置。
+- 测试与文档：`tests/demand.spec.cjs` 的 mock 支持 `adminColumnConfigFailures`，新增仅标题列回显/添加/移除/保存用例与加载失败阻断保存及重试用例；同步更新 `AGENTS.md`、`frontend/AGENTS.md`、`frontend/docs/瑞玛需求界面.md`。
+- 构建校验：前端生产构建 162 个文件，`index.html` SHA256 `e9dfd2a29146b24cb3f4650931f1f618231fbc275f98537c85d55bcda52a52b8` → `414944ae1327abc27640b86db69b7503384cba6f9e617d75334840476fae412d`，web 包 `9e67ecfdee6b6a17fb2a9e79cc71364dfcafd84cd7d4efb8765e3f2ebfdff881`；后端 JAR `0b165299…` 与应用镜像 `sha256:d3f3b58a…` 不变。新包命中「显示列配置加载失败」「重新加载」「compositionEndedAt」「改名后会同时显示原名称」「原名：」及既有「调整表头显示名称」「必填统计」「一键提醒未提交」「首页排序」「固定首列」「改名」等标记。
+- 测试：显示列定向 e2e 12/12 通过；全量 e2e 174 项中 173 项通过，唯一持续失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。日志保留于本地 `.tools/e2e-20261215-column-config-lowrisk-focused.log`、`.tools/e2e-20261215-column-config-lowrisk-full.log`。
+- 部署：备份/报告 `column-config-lowrisk-20261215-004900`（备份 `/data/apps/ruima-survey-test/backups/column-config-lowrisk-20261215-004900`，staging `staging/column-config-lowrisk-20261215-004900`，报告 `reports/column-config-lowrisk-20261215-004900.json`）；四份配置哈希前后一致；39 个容器快照完全一致，无容器重启，app 与 db 保持 healthy；JAR 与镜像哈希前后一致；静态先 staging 校验，再逐个原子替换 161 个非入口资源并最后原子替换 `index.html`，162/162 文件 SHA256 通过、无残余 `.part`。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `414944ae…` 一致；新标记资源 `js/chunk-442d583f.15ab3c90.js` 200；`/demand-api/capabilities` 返回 `formSort=true`，`scope=involved` 17、`view=pending` 17、`view=handled` 0、台账 19，`adminForms`、公示、`column-config`（含 `defaultLabel` 且 `title` 首列）、`required-members`（含 `remindedToday`）与未登录删除 401 冒烟均通过；部署前后数据计数一致（demands 19、forms 2、users 5、fm_forms 6、publications 5、messages 19、notices 37、acl 3），未写数据库与合成数据。
+- 未验证：未在 240 线上实际写入仅标题列配置或人为制造接口失败，以免改动业务配置/网络；由本地 e2e（使用 mock 故障与配置）和线上 bundle 标记覆盖。真实账号登录后的浏览器点击仍由本人完成。
+- 回退：从 `backups/column-config-lowrisk-20261215-004900/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换 JAR/镜像或重启应用；报告 `reports/column-config-lowrisk-20261215-004900.json`。
+- 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。

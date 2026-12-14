@@ -14,16 +14,17 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 平台能力点：单据管理、用户管理（组织架构）；user.manage 为兼容旧授权保留但不再展示。 */
+/** 平台能力点：单据管理、用户管理（组织架构）、首页排序；user.manage 为兼容旧授权保留但不再展示。 */
 @Service
 @RequiredArgsConstructor
 public class DemandPermissions {
   public static final String FORM_MANAGE = "form.manage";
   public static final String ORG = "org";
+  public static final String FORM_SORT = "form.sort";
   public static final String USER_MANAGE = "user.manage";
   public static final Set<String> GRANTABLE =
       Collections.unmodifiableSet(
-          new LinkedHashSet<>(Arrays.asList(FORM_MANAGE, ORG, USER_MANAGE)));
+          new LinkedHashSet<>(Arrays.asList(FORM_MANAGE, ORG, FORM_SORT, USER_MANAGE)));
   public static final Set<String> DEFAULT_ADMIN =
       Collections.unmodifiableSet(new LinkedHashSet<>(Collections.singletonList(FORM_MANAGE)));
   private static final Logger log = LoggerFactory.getLogger(DemandPermissions.class);
@@ -116,6 +117,7 @@ public class DemandPermissions {
     List<Map<String, Object>> list = new ArrayList<>();
     list.add(definition(FORM_MANAGE, "单据管理", "进入单据管理页，可新建收集单、设计发布与使用 AI；数据范围仍按收集单授权"));
     list.add(definition(ORG, "用户管理", "维护部门、成员与部门主管；进入用户管理页（原组织架构）"));
+    list.add(definition(FORM_SORT, "首页排序", "在首页拖动调整所有用户看到的收集单顺序"));
     // user.manage 为旧授权兼容保留，前端授权矩阵不再展示。
     return list;
   }
@@ -126,7 +128,6 @@ public class DemandPermissions {
     list.add(definition("console.all", "后台管理全部收集单", "查看全部收集单与全部需求"));
     list.add(definition("admin.grant", "平台权限授权", "授予或撤销其他用户的平台能力"));
     list.add(definition("form.purge", "彻底删除收集单", "仅无需求、无答卷的收集单"));
-    list.add(definition("form.sort", "首页全局排序", "调整所有用户看到的收集单顺序"));
     list.add(definition("org.import", "部门目录导入", "批量导入部门树与成员关系"));
     list.add(definition("original.console", "原表单后台/数据/报表/回收站", "原系统表单管理与数据查看"));
     list.add(definition("ai.config", "AI 智能建表与配置", "独立 AI 建表入口与模型配置"));

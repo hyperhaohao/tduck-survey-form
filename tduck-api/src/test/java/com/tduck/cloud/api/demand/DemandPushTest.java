@@ -76,6 +76,21 @@ class DemandPushTest {
   }
 
   @Test
+  void assignWorkNotificationEnabledByDefault() {
+    push.enqueue(event("n-assign", DemandNotices.ASSIGN, "d-assign", null, null));
+    assertEquals(
+        1L,
+        count(
+            "SELECT COUNT(*) FROM rm_demand_push WHERE kind='ASSIGN' AND channel='WORK' AND status='PENDING'"));
+    assertEquals(1, push.dispatch());
+    assertEquals(1, client.workCalls);
+    assertEquals(
+        1L,
+        count(
+            "SELECT COUNT(*) FROM rm_demand_push WHERE kind='ASSIGN' AND channel='WORK' AND status='SENT'"));
+  }
+
+  @Test
   void requiredTodoIsCompletedOnSubmission() {
     push.enqueue(event("n2", DemandNotices.REQUIRED, null, null, 2));
     push.dispatch();

@@ -9,9 +9,20 @@ import java.util.Set;
 /** 列表、汇总与角标共用的范围条件，避免三处待办口径漂移。 */
 final class DemandScope {
   private DemandScope() {}
-  /** 按本人、待办、获授权总表或后台管理范围限定。 */
+  /** 按本人、待办、获授权总表或后台管理范围限定；无页签口径时按全部处理。 */
   static void apply(
       String scope,
+      Long userId,
+      boolean global,
+      DemandGrants grants,
+      StringBuilder where,
+      List<Object> args) {
+    apply(scope, null, userId, global, grants, where, args);
+  }
+  /** 带页签口径的重载：仅 scope=involved 使用 view（pending/handled），其他范围忽略。 */
+  static void apply(
+      String scope,
+      String view,
       Long userId,
       boolean global,
       DemandGrants grants,
@@ -42,17 +53,89 @@ final class DemandScope {
         view(where, args, grants);
         where.append(")");
       }
+    } else if ("ledger".equals(scope)) {
+      // 需求台账：创建人、管理授权、查看授权，加上分派给本人的经办需求。
+      if (!global) {
+        where.append(" AND ((f.user_id=? OR ");
+        args.add(userId);
+        in(where, args, "f.form_key", grants.manageForms());
+        where.append(" OR ");
+        view(where, args, grants);
+        where.append(") OR (d.handler_id=? AND ");
+        args.add(userId);
+        in(where, args, "d.form_key", grants.handleForms());
+        where.append("))");
+      }
     } else if ("approval".equals(scope)) {
-      where.append(
-          " AND d.approval_status='PENDING' AND (EXISTS(SELECT 1 FROM rm_demand_approval_step s "
-              + "JOIN rm_demand_approval_approver a ON a.step_id=s.id WHERE s.demand_id=d.id "
-              + "AND s.status='PENDING' AND a.user_id=?) OR (d.approval_leader_id=? AND "
-              + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)) OR ");
-      args.add(userId);
-      args.add(userId);
-      currentLeader(where, args, "d", userId);
-      where.append(')');
+      where.append(" AND ");
+      approvalPending(where, args, userId);
+    } else if ("involved".equals(scope)) {
+      involved(where, args, userId, grants, global, view);
     } else throw new BaseException("列表类型无效");
+  }
+  /** 待我审批：当前级候选人、旧单主管或步骤部门的在职主管，排除填报人本人。 */
+  static void approvalPending(StringBuilder where, List<Object> args, Long userId) {
+    where.append(
+        "d.approval_status='PENDING' AND (EXISTS(SELECT 1 FROM rm_demand_approval_step s "
+            + "JOIN rm_demand_approval_approver a ON a.step_id=s.id WHERE s.demand_id=d.id "
+            + "AND s.status='PENDING' AND a.user_id=?) OR (d.approval_leader_id=? AND "
+            + "NOT EXISTS(SELECT 1 FROM rm_demand_approval_step s2 WHERE s2.demand_id=d.id)) OR ");
+    args.add(userId);
+    args.add(userId);
+    currentLeader(where, args, "d", userId);
+    where.append(')');
+  }
+  /** 与我相关：待办（含待审批）加上我经办、审批或操作过的需求，不含仅管理未处理的历史需求。 */
+  private static void involved(
+      StringBuilder where,
+      List<Object> args,
+      Long userId,
+      DemandGrants grants,
+      boolean global,
+      String view) {
+    // 「待处理」只保留当前待办与待我审批；「已处理」取我处理过且当前不在待办里的记录，两边不重叠。
+    if ("pending".equals(view) || "handled".equals(view)) {
+      where.append(" AND ");
+      if ("pending".equals(view)) {
+        where.append('(');
+        pendingCondition(where, args, userId, grants, global);
+        where.append(" OR ");
+        approvalPending(where, args, userId);
+        where.append(')');
+      } else {
+        tracked(where, args, userId, grants);
+        where.append(" AND NOT (");
+        pendingCondition(where, args, userId, grants, global);
+        where.append(" OR ");
+        approvalPending(where, args, userId);
+        where.append(')');
+      }
+      return;
+    }
+    where.append(" AND (");
+    pendingCondition(where, args, userId, grants, global);
+    where.append(" OR ");
+    approvalPending(where, args, userId);
+    where.append(" OR ");
+    tracked(where, args, userId, grants);
+    where.append(')');
+  }
+
+  /** 我处理过的：本人经办（含历史改派）、审批处理或留下正式回复/内部备注/操作记录/结果更新。 */
+  private static void tracked(
+      StringBuilder where, List<Object> args, Long userId, DemandGrants grants) {
+    where.append("((d.handler_id=? AND ");
+    args.add(userId);
+    in(where, args, "d.form_key", grants.handleForms());
+    where.append(
+        ") OR d.approval_leader_id=? OR EXISTS(SELECT 1 FROM rm_demand_approval_step s5 "
+            + "WHERE s5.demand_id=d.id AND s5.acted_by=?) OR EXISTS(SELECT 1 FROM rm_demand_handler_history h5 "
+            + "WHERE h5.demand_id=d.id AND h5.handler_id=?) OR EXISTS(SELECT 1 FROM rm_demand_message m5 "
+            + "WHERE m5.demand_id=d.id AND m5.author_id=? AND m5.kind IN ('AUDIT','REPLY','NOTE','EVENT')))");
+    args.add(userId);
+    args.add(userId);
+    args.add(userId);
+    args.add(userId);
   }
   /** 查看授权范围：全部需求或按提交时部门快照匹配部门树；无授权使用恒假条件。 */
   private static void view(StringBuilder where, List<Object> args, DemandGrants grants) {
@@ -105,7 +188,17 @@ final class DemandScope {
       Long userId,
       DemandGrants grants,
       boolean global) {
-    where.append(" AND (");
+    where.append(" AND ");
+    pendingCondition(where, args, userId, grants, global);
+  }
+  /** 与列表同一口径的待办条件，供汇总按单统计「待办」数。 */
+  static void pendingCondition(
+      StringBuilder where,
+      List<Object> args,
+      Long userId,
+      DemandGrants grants,
+      boolean global) {
+    where.append('(');
     unresolved(where, args, userId, grants, global);
     where.append(" OR ");
     collectOnly(where, args, userId, grants, global);

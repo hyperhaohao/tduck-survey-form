@@ -59,6 +59,34 @@ public class DemandExport {
       String handlerId,
       String submitStart,
       String submitEnd) {
+    return requests(
+        userId,
+        scope,
+        status,
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        null,
+        null);
+  }
+  /** 导出当前筛选条件下的需求列表，支持处理时限状态与待我处理页签口径。 */
+  public ExportFile requests(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      String dueStatus,
+      String view) {
     Map<String, Object> data =
         workflow.exportRows(
             userId,
@@ -71,6 +99,8 @@ public class DemandExport {
             handlerId,
             submitStart,
             submitEnd,
+            dueStatus,
+            view,
             MAX_ROWS);
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> rows = (List<Map<String, Object>>) data.get("rows");

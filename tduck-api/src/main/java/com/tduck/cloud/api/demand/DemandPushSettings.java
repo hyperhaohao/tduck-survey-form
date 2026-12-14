@@ -30,10 +30,15 @@ public class DemandPushSettings {
     DEFAULTS.put("event.APPROVAL_RESULT.work", "true");
     DEFAULTS.put("event.REPLY.work", "true");
     DEFAULTS.put("event.RESULT.work", "true");
-    DEFAULTS.put("event.ASSIGN.work", "false");
+    DEFAULTS.put("event.ASSIGN.work", "true");
     DEFAULTS.put("event.FOLLOWUP.work", "false");
     DEFAULTS.put("event.NEW_DEMAND.work", "false");
     DEFAULTS.put("event.PUBLICATION.work", "false");
+    DEFAULTS.put("event.HANDLER_DUE.work", "false");
+    DEFAULTS.put("event.HANDLER_OVERDUE.work", "false");
+    DEFAULTS.put("event.HANDLER_URGE.work", "true");
+    DEFAULTS.put("event.EXTENSION.work", "true");
+    DEFAULTS.put("event.EXTENSION_RESULT.work", "true");
     DEFAULTS.put("quiet.start", "20:00");
     DEFAULTS.put("quiet.end", "08:00");
     DEFAULTS.put("quiet.bypass.APPROVAL", "true");

@@ -4,6 +4,7 @@ import static com.tduck.cloud.api.demand.DemandStore.*;
 
 import com.tduck.cloud.common.exception.BaseException;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,7 @@ public class DemandRequired {
   private final DemandStore store;
   private final DemandAccess access;
   private final DemandRounds rounds;
+  private final DemandNotices notices;
 
   /** 管理侧配置与名单：来源、展开后的必填人及本轮统计。 */
   public Map<String, Object> settings(String key, Long userId) {
@@ -57,6 +59,53 @@ public class DemandRequired {
             "anonymous", anonymous,
             "roundStarted", start != null));
     return result;
+  }
+
+  /** 单据管理员手动提醒本轮未提交的必填人；不传 userIds 时提醒全部未提交成员。 */
+  @Transactional
+  public Map<String, Object> remind(String key, Map<String, Object> body, Long operator) {
+    requireConfigure(key, operator);
+    Map<String, Object> form = access.form(key);
+    if (form == null) throw new BaseException("收集单尚未配置");
+    form = rounds.advanceIfExpired(form);
+    if (form == null) throw new BaseException("收集单尚未配置");
+    if (flag(form.get("voided"))) throw new BaseException("该收集单已作废，无法提醒", 409);
+    if (!flag(form.get("published"))) throw new BaseException("该收集单尚未开放，无法提醒", 409);
+    long now = System.currentTimeMillis();
+    if (form.get("endTime") instanceof java.util.Date
+        && ((java.util.Date) form.get("endTime")).getTime() < now)
+      throw new BaseException("该收集单已截止，无法提醒", 409);
+    Timestamp roundDeadline = rounds.roundDeadline(form);
+    if (roundDeadline != null
+        && roundDeadline.getTime() < now
+        && !(form.get("endTime") instanceof java.util.Date
+            && ((java.util.Date) form.get("endTime")).getTime() == roundDeadline.getTime()))
+      throw new BaseException("本轮收集已截止，无法提醒", 409);
+    List<Map<String, Object>> members = members(key, form);
+    Map<Long, Map<String, Object>> pending = new LinkedHashMap<>();
+    for (Map<String, Object> member : members)
+      if (!flag(member.get("submitted"))) pending.put(number(member.get("userId")), member);
+    if (pending.isEmpty()) throw new BaseException("本轮没有未提交的必填人", 409);
+    Set<Long> requested = requestedUserIds(body);
+    Set<Long> targets = new LinkedHashSet<>();
+    int skipped = 0;
+    if (requested == null) {
+      targets.addAll(pending.keySet());
+    } else {
+      for (Long id : requested) {
+        if (pending.containsKey(id)) targets.add(id);
+        else skipped++;
+      }
+    }
+    if (targets.isEmpty())
+      return body("sent", 0, "skipped", skipped, "pending", pending.size());
+    String formName = formName(key);
+    int sent = 0;
+    for (Long id : targets) {
+      if (notices.manualRequiredReminder(form, id, formName, roundDeadline, operator)) sent++;
+      else skipped++;
+    }
+    return body("sent", sent, "skipped", skipped, "pending", pending.size());
   }
 
   /** 兼容旧必填接口：整体替换 ACL required 标志并双写旧表；只传 requireMembers 时仅更新批量规则。 */
@@ -220,6 +269,48 @@ public class DemandRequired {
         > 0;
   }
 
+  /** 当天已手动提醒过的必填人 id。 */
+  private Set<Long> remindedTodayIds(String key, Map<String, Object> form) {
+    Set<Long> ids = new LinkedHashSet<>();
+    Long roundValue = number(form.get("roundNo"));
+    int roundNo = roundValue == null ? 0 : roundValue.intValue();
+    Timestamp dayStart =
+        Timestamp.from(LocalDate.now(rounds.zone()).atStartOfDay(rounds.zone()).toInstant());
+    for (Map<String, Object> row :
+        store.rows(
+            "SELECT DISTINCT user_id FROM rm_demand_notice WHERE kind=? AND form_key=? AND round_no=? AND create_time>=?",
+            DemandNotices.REQUIRED_MANUAL,
+            key,
+            roundNo,
+            dayStart)) add(ids, row.get("userId"));
+    return ids;
+  }
+
+  private Set<Long> requestedUserIds(Map<String, Object> body) {
+    if (body == null || body.get("userIds") == null) return null;
+    Object raw = body.get("userIds");
+    if (!(raw instanceof Collection)) throw new BaseException("提醒成员无效", 400);
+    Collection<?> values = (Collection<?>) raw;
+    if (values.isEmpty()) return null;
+    Set<Long> ids = new LinkedHashSet<>();
+    for (Object value : values) {
+      if (value == null) throw new BaseException("提醒成员无效", 400);
+      try {
+        Long id = Long.valueOf(value.toString().trim());
+        if (id <= 0) throw new NumberFormatException();
+        ids.add(id);
+      } catch (NumberFormatException error) {
+        throw new BaseException("提醒成员无效", 400);
+      }
+    }
+    return ids;
+  }
+
+  private String formName(String key) {
+    Map<String, Object> meta = store.one("SELECT name FROM fm_user_form WHERE form_key=?", key);
+    return meta == null || meta.get("name") == null ? "需求收集" : meta.get("name").toString();
+  }
+
   /** 展开后的必填人名单；来源取并集，停用账户不参与。 */
   private List<Map<String, Object>> members(String key, Map<String, Object> form) {
     Map<Long, Set<String>> byUser = new LinkedHashMap<>();
@@ -254,6 +345,7 @@ public class DemandRequired {
         add(byUser, row.get("userId"), "MEMBER");
     Timestamp start = rounds.roundStart(form);
     Set<Long> submitted = submittedUserIds(key, start);
+    Set<Long> reminded = remindedTodayIds(key, form);
     List<Map<String, Object>> list = new ArrayList<>();
     if (byUser.isEmpty()) return list;
     String placeholders = placeholders(byUser.size());
@@ -274,6 +366,7 @@ public class DemandRequired {
       row.put("departments", departments.getOrDefault(id, ""));
       row.put("sources", new ArrayList<>(entry.getValue()));
       row.put("submitted", submitted.contains(id));
+      row.put("remindedToday", reminded.contains(id));
       list.add(row);
     }
     list.sort(

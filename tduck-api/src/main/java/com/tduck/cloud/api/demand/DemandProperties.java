@@ -21,4 +21,8 @@ public class DemandProperties {
   private boolean reminderEnabled = true;
   /** 每日必填提醒任务 cron；默认 09:05 执行。 */
   private String reminderCron = "0 5 9 * * *";
+  /** 经办人临期、超期提醒任务开关。 */
+  private boolean deadlineReminderEnabled = true;
+  /** 经办人时限提醒 cron；默认每小时第 5 分钟，保证临期阈值内至少提醒一次。 */
+  private String deadlineCron = "0 5 * * * *";
 }

@@ -31,7 +31,7 @@ public class DemandForms {
     boolean global = access.globalAdmin(userId);
     StringBuilder sql =
         new StringBuilder(
-            "SELECT f.form_key,f.name,f.description,f.status,c.summary,c.visibility,c.collect_only,c.allow_anonymous,c.published,c.end_time,c.voided,c.revision,c.sort_no,c.round_mode,c.round_period,c.round_day,c.round_no,c.round_start_time,c.round_end_time,c.reminder_mode,c.require_members,c.requires_leader_approval,c.approval_mode,(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count FROM fm_user_form f "
+            "SELECT f.form_key,f.name,f.description,f.status,c.summary,c.visibility,c.collect_only,c.allow_anonymous,c.published,c.end_time,c.voided,c.revision,c.sort_no,c.round_mode,c.round_period,c.round_day,c.round_no,c.round_start_time,c.round_end_time,c.reminder_mode,c.require_members,c.requires_leader_approval,c.approval_mode,c.handle_days,c.due_warn_hours,c.handle_reminder_mode,(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count FROM fm_user_form f "
                 + (management ? "LEFT" : "INNER")
                 + " JOIN rm_demand_form c ON c.form_key=f.form_key WHERE f.is_deleted=FALSE AND (f.is_folder=FALSE OR f.is_folder IS NULL)");
     List<Object> args = new ArrayList<>();
@@ -170,6 +170,25 @@ public class DemandForms {
     boolean requiresLeaderApproval = !DemandApproval.NONE.equals(approvalMode);
     if (requiresLeaderApproval) anonymous = false;
     if (anonymous && !"LOGIN".equals(visibility)) throw new BaseException("指定人员收集单不能开放匿名填写");
+    Integer handleDays =
+        body.containsKey("handleDays")
+            ? DemandRounds.intValue(body.get("handleDays"))
+            : old == null ? null : DemandRounds.intValue(old.get("handleDays"));
+    if (handleDays != null && (handleDays < 1 || handleDays > 365))
+      throw new BaseException("默认处理天数需为1-365天");
+    Integer dueWarnHours =
+        body.containsKey("dueWarnHours")
+            ? DemandRounds.intValue(body.get("dueWarnHours"))
+            : old == null ? null : DemandRounds.intValue(old.get("dueWarnHours"));
+    if (dueWarnHours == null) dueWarnHours = 24;
+    if (dueWarnHours < 1 || dueWarnHours > 720)
+      throw new BaseException("临期阈值需为1-720小时");
+    String handleReminderMode =
+        body.containsKey("handleReminderMode")
+            ? DemandRounds.str(body.get("handleReminderMode")).trim().toUpperCase(Locale.ROOT)
+            : old == null ? "DEFAULT" : DemandRounds.str(old.get("handleReminderMode"));
+    if (!Arrays.asList("NONE", "DEFAULT").contains(handleReminderMode))
+      handleReminderMode = "DEFAULT";
     String summary = body.get("summary") == null ? "" : body.get("summary").toString();
     if (summary.length() > 2000) throw new BaseException("说明不能超过2000字");
     Object end = body.get("endTime");
@@ -281,7 +300,7 @@ public class DemandForms {
       long sortNo =
           next == null || next.get("nextSort") == null ? 0 : number(next.get("nextSort"));
       store.update(
-          "INSERT INTO rm_demand_form(form_key,summary,visibility,allow_anonymous,published,end_time,sort_no,collect_only,round_mode,round_period,round_day,round_no,round_start_time,round_end_time,reminder_mode,require_members,requires_leader_approval,approval_mode,column_config) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO rm_demand_form(form_key,summary,visibility,allow_anonymous,published,end_time,sort_no,collect_only,round_mode,round_period,round_day,round_no,round_start_time,round_end_time,reminder_mode,require_members,requires_leader_approval,approval_mode,column_config,handle_days,due_warn_hours,handle_reminder_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
           key,
           summary,
           visibility,
@@ -300,13 +319,16 @@ public class DemandForms {
           requireMembers,
           requiresLeaderApproval,
           approvalMode,
-          columnConfig);
+          columnConfig,
+          handleDays,
+          dueWarnHours,
+          handleReminderMode);
       grantCreatorManager(key);
     } else {
       long revision = Long.parseLong(String.valueOf(body.getOrDefault("revision", -1)));
       if (revision != number(old.get("revision"))) throw new BaseException("配置已变化，请刷新后重试", 409);
       store.update(
-          "UPDATE rm_demand_form SET summary=?,visibility=?,allow_anonymous=?,published=?,end_time=?,collect_only=?,round_mode=?,round_period=?,round_day=?,round_no=?,round_start_time=?,round_end_time=?,reminder_mode=?,require_members=?,requires_leader_approval=?,approval_mode=?,column_config=?,revision=revision+1 WHERE form_key=?",
+          "UPDATE rm_demand_form SET summary=?,visibility=?,allow_anonymous=?,published=?,end_time=?,collect_only=?,round_mode=?,round_period=?,round_day=?,round_no=?,round_start_time=?,round_end_time=?,reminder_mode=?,require_members=?,requires_leader_approval=?,approval_mode=?,column_config=?,handle_days=?,due_warn_hours=?,handle_reminder_mode=?,revision=revision+1 WHERE form_key=?",
           summary,
           visibility,
           anonymous,
@@ -324,6 +346,9 @@ public class DemandForms {
           requiresLeaderApproval,
           approvalMode,
           columnConfig,
+          handleDays,
+          dueWarnHours,
+          handleReminderMode,
           key);
       if (!access.hasOtherManager(key, null, null)) grantCreatorManager(key);
     }
@@ -374,7 +399,8 @@ public class DemandForms {
     requireColumnConfigAccess(key, userId);
     List<FormFieldVO> fieldList = new ArrayList<>(formItems.listFormFields(key));
     fieldList.removeIf(formFields::isDepartmentField);
-    String normalized = columnConfig.normalize(body.get("columns"), fieldList);
+    String normalized =
+        columnConfig.normalize(body.get("columns"), body.get("labels"), fieldList);
     store.update(
         "UPDATE rm_demand_form SET column_config=? WHERE form_key=?", normalized, key);
   }
@@ -435,10 +461,11 @@ public class DemandForms {
         || DemandApproval.HIERARCHY.equals(mode)) return mode;
     throw new BaseException("审批模式无效");
   }
-  /** 全局管理员保存首页收集单全局顺序；未出现在请求中的收集单保持原位。 */
+  /** 全局管理员或获授权首页排序的管理员保存首页收集单全局顺序；未出现在请求中的收集单保持原位。 */
   @Transactional
   public void sort(Map<String, Object> body, Long userId) {
-    access.requireGlobalAdmin(userId);
+    access.requireCapability(
+        userId, DemandPermissions.FORM_SORT, "仅获授权首页排序的管理员可执行此操作");
     Object raw = body.get("formKeys");
     if (!(raw instanceof List)) throw new BaseException("排序内容无效");
     List<String> requested = new ArrayList<>();
@@ -491,11 +518,10 @@ public class DemandForms {
             + "LEFT JOIN ac_user u ON u.id=c.deleted_by "
             + "WHERE f.is_deleted=TRUE ORDER BY c.deleted_at DESC, f.update_time DESC");
   }
-  /** 逻辑删除收集单到全局回收站；需求、答卷和附件保留。 */
+  /** 全局管理员逻辑删除收集单到回收站；需求、答卷和附件保留。 */
   @Transactional
   public Map<String, Object> deleteCollection(String key, Long userId) {
-    if (!access.globalAdmin(userId) && !access.manage(key, userId) && !access.owner(key, userId))
-      throw new BaseException("仅该收集单的创建人或单据管理员可执行此操作", 403);
+    access.requireGlobalAdmin(userId);
     if (store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key=?", key) == 0)
       throw new BaseException("表单不存在");
     long demands = store.count("SELECT COUNT(*) FROM rm_demand WHERE form_key=?", key);
@@ -515,11 +541,10 @@ public class DemandForms {
     result.put("dataCount", data);
     return result;
   }
-  /** 从全局回收站恢复收集单。 */
+  /** 全局管理员从回收站恢复收集单。 */
   @Transactional
   public void restoreCollection(String key, Long userId) {
-    if (!access.globalAdmin(userId) && !access.manage(key, userId) && !access.owner(key, userId))
-      throw new BaseException("仅该收集单的创建人或单据管理员可执行此操作", 403);
+    access.requireGlobalAdmin(userId);
     if (store.count(
             "SELECT COUNT(*) FROM fm_user_form WHERE form_key=? AND is_deleted=TRUE", key)
         == 0) throw new BaseException("表单不在回收站");
@@ -537,6 +562,9 @@ public class DemandForms {
     long data = store.count("SELECT COUNT(*) FROM fm_user_form_data WHERE form_key=?", key);
     if (demands > 0 || data > 0)
       throw new BaseException("该收集单已有需求或答卷，不能彻底删除；请保留在回收站或先作废", 409);
+    store.update(
+        "DELETE FROM rm_demand_handler_history WHERE demand_id IN (SELECT id FROM rm_demand WHERE form_key=?)",
+        key);
     store.update(
         "DELETE FROM rm_demand_approval_approver WHERE step_id IN (SELECT id FROM rm_demand_approval_step WHERE demand_id IN (SELECT id FROM rm_demand WHERE form_key=?))",
         key);
