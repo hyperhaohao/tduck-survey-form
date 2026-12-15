@@ -4462,6 +4462,106 @@ class DemandWorkflowTest {
   }
 
   @Test
+  void leaderSubmitterSkipsOwnDepartmentLevelInDirectMode() {
+    setupLeader(10L, "D1", 10L);
+    addLeader("D1", 20L, 1);
+    configureApprovalMode("DIRECT");
+    String id = create(9700, 10L, false);
+    Map<String, Object> row =
+        store.one(
+            "SELECT approval_status,approval_mode,approval_leader_id,approval_step FROM rm_demand WHERE id=?",
+            id);
+    assertEquals("NONE", row.get("approvalStatus"));
+    assertEquals("NONE", row.get("approvalMode"));
+    assertNull(row.get("approvalLeaderId"));
+    assertEquals(0L, number(row.get("approvalStep")));
+    assertEquals(
+        0L, store.count("SELECT COUNT(*) FROM rm_demand_approval_step WHERE demand_id=?", id));
+    assertEquals(
+        0L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_approval_approver WHERE step_id IN (SELECT id FROM rm_demand_approval_step WHERE demand_id=?)",
+            id));
+    assertEquals(0L, countNotice(20L, DemandNotices.APPROVAL));
+    assertEquals(1L, countNotice(50L, DemandNotices.NEW_DEMAND));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=? AND kind='EVENT' AND content='部门主管提交，自动跳过部门主管审批'",
+            id));
+    Map<String, Object> detail = workflow.detail(id, 50L, null);
+    assertEquals("NONE", detail.get("approvalStatus"));
+    assertTrue(((List<?>) detail.get("approvalSteps")).isEmpty());
+  }
+
+  @Test
+  void hierarchySkipsSubmitterLeaderLevelAndContinuesToParent() {
+    setupLeader(10L, "D2", 10L);
+    addLeader("D2", 30L, 1);
+    addLeader("D1", 20L, 0);
+    configureApprovalMode("HIERARCHY");
+    String id = create(9701, 10L, false);
+    Map<String, Object> row =
+        store.one(
+            "SELECT approval_status,approval_step,approval_leader_id FROM rm_demand WHERE id=?",
+            id);
+    assertEquals("PENDING", row.get("approvalStatus"));
+    assertEquals(1L, number(row.get("approvalStep")));
+    assertEquals(20L, number(row.get("approvalLeaderId")));
+    List<Map<String, Object>> steps =
+        store.rows(
+            "SELECT step_no,dept_key,dept_name,status FROM rm_demand_approval_step WHERE demand_id=? ORDER BY step_no",
+            id);
+    assertEquals(1, steps.size());
+    assertEquals("D1", steps.get(0).get("deptKey"));
+    assertEquals("PENDING", steps.get(0).get("status"));
+    assertEquals(0L, countNotice(30L, DemandNotices.APPROVAL));
+    assertEquals(1L, countNotice(20L, DemandNotices.APPROVAL));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=? AND kind='EVENT' AND content LIKE '部门主管提交，自动跳过本人主管部门：%'",
+            id));
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "同意", "revision", revision(id)), 20L);
+    assertEquals(
+        "APPROVED",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
+  }
+
+  @Test
+  void legacyLeaderIdSubmitterSkipsOwnDepartmentLevel() {
+    setupLeader(10L, "D1", 20L);
+    jdbc.update("UPDATE rm_demand_dept SET leader_id=10 WHERE dept_key='D1'");
+    configureApprovalMode("DIRECT");
+    String id = create(9702, 10L, false);
+    assertEquals(
+        "NONE",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
+    assertEquals(0L, countNotice(20L, DemandNotices.APPROVAL));
+  }
+
+  @Test
+  void leaderSubmitterFallsThroughToOtherDepartmentInDirectMode() {
+    setupLeader(10L, "D1", 10L);
+    addLeader("D1", 20L, 1);
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(?,?)", 10L, "D3");
+    addLeader("D3", 60L, 0);
+    configureApprovalMode("DIRECT");
+    String id = create(9703, 10L, false);
+    Map<String, Object> row =
+        store.one("SELECT approval_status,approval_leader_id FROM rm_demand WHERE id=?", id);
+    assertEquals("PENDING", row.get("approvalStatus"));
+    assertEquals(60L, number(row.get("approvalLeaderId")));
+    List<Map<String, Object>> steps =
+        store.rows("SELECT step_no,dept_key,status FROM rm_demand_approval_step WHERE demand_id=?", id);
+    assertEquals(1, steps.size());
+    assertEquals("D3", steps.get(0).get("deptKey"));
+    assertEquals(0L, countNotice(20L, DemandNotices.APPROVAL));
+    assertEquals(1L, countNotice(60L, DemandNotices.APPROVAL));
+  }
+
+  @Test
   void leaderApprovalDisablesAnonymous() {
     Map<String, Object> form = store.one("SELECT revision FROM rm_demand_form WHERE form_key='A'");
     forms.configure(

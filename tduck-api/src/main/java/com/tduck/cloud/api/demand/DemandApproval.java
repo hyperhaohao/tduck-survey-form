@@ -38,11 +38,20 @@ public class DemandApproval {
     String mode = mode(form);
     if (NONE.equals(mode)) return null;
     if (submitter == null || flag(demand.get("anonymous"))) return null;
-    List<Level> chain = chain(submitter, mode);
+    Chain built = chain(submitter, mode);
+    List<Level> chain = built.levels;
     if (chain.isEmpty()) {
-      event(demandId, submitter, "未配置部门主管，需求直接进入处理");
+      event(
+          demandId,
+          submitter,
+          built.leaderSkipped ? "部门主管提交，自动跳过部门主管审批" : "未配置部门主管，需求直接进入处理");
       return null;
     }
+    if (built.leaderSkipped)
+      event(
+          demandId,
+          submitter,
+          "部门主管提交，自动跳过本人主管部门：" + String.join("、", built.skippedDepts));
     Long firstApprover = null;
     int stepNo = 0;
     for (Level level : chain) {
@@ -353,13 +362,14 @@ public class DemandApproval {
     return flag(form.get("requiresLeaderApproval")) ? DIRECT : NONE;
   }
 
-  /** 从填报人部门构建审批链；优先级：部门排序后第一个能产生步骤的部门。 */
-  private List<Level> chain(Long submitter, String mode) {
+  /** 从填报人部门构建审批链；跳过填报人本人任主管的部门层级，优先级：部门排序后第一个能产生步骤的部门。 */
+  private Chain chain(Long submitter, String mode) {
     Map<String, Map<String, Object>> departments = new LinkedHashMap<>();
     for (Map<String, Object> row :
         store.rows(
             "SELECT dept_key,name,parent_key,path,sort_no FROM rm_demand_dept WHERE active=TRUE"))
       departments.put(str(row.get("deptKey")), row);
+    Set<String> skipped = new LinkedHashSet<>();
     for (Map<String, Object> primary :
         store.rows(
             "SELECT d.dept_key FROM rm_demand_user_dept ud "
@@ -372,15 +382,39 @@ public class DemandApproval {
       while (key != null && seen.add(key)) {
         Map<String, Object> department = departments.get(key);
         if (department == null) break;
-        List<Approver> leaders = leaders(key, submitter);
-        if (!leaders.isEmpty())
-          levels.add(new Level(key, deptLabel(department, departments), leaders));
+        if (isLeaderOf(key, submitter)) {
+          // 填报人本人是部门主管：整级跳过，不再由同级其他主管审批。
+          skipped.add(deptLabel(department, departments));
+        } else {
+          List<Approver> leaders = leaders(key, submitter);
+          if (!leaders.isEmpty())
+            levels.add(new Level(key, deptLabel(department, departments), leaders));
+        }
         if (DIRECT.equals(mode)) break;
         key = strOrNull(department.get("parentKey"));
       }
-      if (!levels.isEmpty()) return levels;
+      if (!levels.isEmpty())
+        return new Chain(levels, !skipped.isEmpty(), new ArrayList<>(skipped));
     }
-    return Collections.emptyList();
+    return new Chain(Collections.emptyList(), !skipped.isEmpty(), new ArrayList<>(skipped));
+  }
+
+  /** 填报人是否为该部门当前有效主管（多主管表为主，兼容旧 leader_id）。 */
+  private boolean isLeaderOf(String deptKey, Long userId) {
+    if (deptKey == null || deptKey.isEmpty() || userId == null) return false;
+    if (store.count(
+            "SELECT COUNT(*) FROM rm_demand_dept_leader l "
+                + "JOIN rm_demand_dept d ON d.dept_key=l.dept_key AND d.active=TRUE "
+                + "JOIN ac_user u ON u.id=l.user_id AND u.deleted=FALSE "
+                + "WHERE l.dept_key=? AND l.user_id=?",
+            deptKey,
+            userId)
+        > 0) return true;
+    return store.count(
+            "SELECT COUNT(*) FROM rm_demand_dept WHERE dept_key=? AND active=TRUE AND leader_id=?",
+            deptKey,
+            userId)
+        > 0;
   }
 
   private List<Approver> leaders(String deptKey, Long submitter) {    List<Approver> result = new ArrayList<>();
@@ -505,6 +539,18 @@ public class DemandApproval {
     Map<String, Object> map = new LinkedHashMap<>();
     for (int i = 0; i + 1 < pairs.length; i += 2) map.put(String.valueOf(pairs[i]), pairs[i + 1]);
     return map;
+  }
+
+  private static final class Chain {
+    private final List<Level> levels;
+    private final boolean leaderSkipped;
+    private final List<String> skippedDepts;
+
+    private Chain(List<Level> levels, boolean leaderSkipped, List<String> skippedDepts) {
+      this.levels = levels;
+      this.leaderSkipped = leaderSkipped;
+      this.skippedDepts = skippedDepts;
+    }
   }
 
   private static final class Level {
