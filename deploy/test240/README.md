@@ -530,3 +530,16 @@ sudo nginx -t
 - 未验证：未在 240 线上实际写入仅标题列配置或人为制造接口失败，以免改动业务配置/网络；由本地 e2e（使用 mock 故障与配置）和线上 bundle 标记覆盖。真实账号登录后的浏览器点击仍由本人完成。
 - 回退：从 `backups/column-config-lowrisk-20261215-004900/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换 JAR/镜像或重启应用；报告 `reports/column-config-lowrisk-20261215-004900.json`。
 - 部署来源为本地未提交工作区（后端 HEAD `9dadae3`、前端 `bc8e171`）；代码未提交、未推送；237 未更新。
+
+## 四十九、2026-12-15 待我处理未读定位与处理状态卡精修
+
+- 待我处理未读定位：`Requests.vue` 新增 `initialViewTab(item)`，卡片 `pending === 0 && unread > 0` 时进入收集单默认落「已处理」页签（有 pending 或仅只收集未读仍默认「待处理」）；新增 `showRowUnread(row)`，桌面表格与手机卡片的「未读」标签在「已处理 / 全部」显示所有 `row.unread` 行，「待处理」页签保持仅只收集行显示。根因是 `scope=involved` 的卡片 `unread` 统计包含已办结需求的新更新（`public_version > seen_version`），而该类记录只存在于「已处理」页签。
+- 处理状态卡精修：`DemandDetail.vue` 删除 `@media (min-width: 1200px)` 的三列等宽状态列表覆盖，处理状态卡统一为纵向「状态名 + 通栏内容」行（`grid-template-columns: 96px minmax(0,1fr)`，≤1200px 84px、≤960px 100px、≤767px 72px、≤359px 单列；行分隔 `#eef1f6`，行高 1.7，`.detail-status-note` 通栏且 `overflow-wrap:anywhere`）；类名、条件渲染、文案与 `dl/dt/dd` 语义不变。
+- 测试与文档：`tests/demand.spec.cjs` mock 新增 `unreadHandledOnly` 分支，新增桌面与 390px 手机“仅已处理未读卡片默认已处理并保留未读标签”用例，以及 1280/1440 处理状态卡纵向三行与通栏说明断言；截图 `test-results/detail-status-card-stacked-1280.png`、`detail-status-card-stacked-1440.png`、`mobile-pending-unread-handled-390.png`。同步更新 `frontend/AGENTS.md`、`frontend/docs/瑞玛需求界面.md`、`backend/AGENTS.md`、`backend/deploy/237/README.md`。
+- 构建校验：前端生产构建 162 个文件，`index.html` SHA256 `414944ae1327abc27640b86db69b7503384cba6f9e617d75334840476fae412d` → `1997de97ef4b536bdd0a4348718b557ec1765d1a2a7c05d930c6ae4d16c578dd`，web 包 `175a0f846cc1e2e1083284dcc1bfbb7b8191274b9ec4e5d24a9a3390f3cc4c9e`；后端 JAR `0b165299…` 与应用镜像 `sha256:d3f3b58a…` 不变。新包命中 `showRowUnread`/`initialViewTab`（`js/chunk-0dc5ec91.2383326c.js`）与 `detail-status-card`（`js/chunk-70b08190.823be938.js`）及既有「显示列配置加载失败」「原名：」「改名后会同时显示原名称」「compositionEndedAt」「调整表头显示名称」「必填统计」「一键提醒未提交」「首页排序」「固定首列」「改名」「主管审批」「demand-filter-panel」等标记。
+- 测试：定向 e2e 8/8 通过；全量 e2e 177 项中 176 项通过，唯一持续失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关。日志保留于本地 `.tools/e2e-20261215-unread-status.log`。
+- 部署：备份/报告 `unread-status-20261215-122127`（备份 `/data/apps/ruima-survey-test/backups/unread-status-20261215-122127`，staging `staging/unread-status-20261215-122127`，报告 `reports/unread-status-20261215-122127.json`）；四份配置哈希前后一致；39 个容器快照完全一致，无容器重启，app 与 db 保持 healthy；JAR 与镜像哈希前后一致；静态先 staging 校验，再逐个原子替换 161 个非入口资源并最后原子替换 `index.html`，162/162 文件 SHA256 通过、无残余 `.part`。
+- 验证：15 个页面均 200；Nginx 实际返回 `/` 的 SHA256 与 `1997de97…` 一致；marker 资源 `js/chunk-442d583f.15ab3c90.js` 200；`/demand-api/capabilities` 返回 `formSort=true`，`scope=involved` 17、`view=pending` 17、`view=handled` 0、台账 19，`adminForms`、公示、`column-config`（2 个已配置收集单含 `defaultLabel` 且 `title` 首列）、`required-members`（含 `remindedToday`）与未登录删除 401 冒烟均通过；部署前后数据计数一致（demands 19、forms 2、users 5、fm_forms 6、publications 5、messages 19、notices 37、acl 3），未写数据库与合成数据。
+- 未验证：真实账号登录后的浏览器点击与真实中文输入法未在 240 人工执行（登录由本人完成），由本地 e2e、线上 bundle 标记与只读接口冒烟覆盖。
+- 回退：从 `backups/unread-status-20261215-122127/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换 JAR/镜像或重启应用；报告 `reports/unread-status-20261215-122127.json`。
+- 部署来源为本地工作区（后端 HEAD `51e979c`、前端 HEAD `ad2ab53`）；代码已提交并推送（前端 `ad2ab53`，文档另行提交）；237 同版本静态已于 2026-12-15 部署（备份/报告 `unread-status-20261215-042257`，服务器 UTC）。
