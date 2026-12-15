@@ -543,3 +543,13 @@ sudo nginx -t
 - 未验证：真实账号登录后的浏览器点击与真实中文输入法未在 240 人工执行（登录由本人完成），由本地 e2e、线上 bundle 标记与只读接口冒烟覆盖。
 - 回退：从 `backups/unread-status-20261215-122127/web.tar.gz` 恢复静态目录（`index.html` 最后写），无需切换 JAR/镜像或重启应用；报告 `reports/unread-status-20261215-122127.json`。
 - 部署来源为本地工作区（后端 HEAD `51e979c`、前端 HEAD `ad2ab53`）；代码已提交并推送（前端 `ad2ab53`，文档另行提交）；237 同版本静态已于 2026-12-15 部署（备份/报告 `unread-status-20261215-042257`，服务器 UTC）。
+
+## 五十、2026-12-15 主管本人提交自动跳过审批部署
+
+- 内容：后端 `DemandApproval` 跳过填报人本人任部门主管的部门层级（DIRECT 顺延下一部门，HIERARCHY 继续上级），整链为空写「部门主管提交，自动跳过部门主管审批」并直接进入处理，通知单据管理员 `NEW_DEMAND`；前端 `Admin.vue` 审批方式说明补充对应提示，`demand.spec.cjs` 增加断言。
+- 验证：后端 222 项测试通过（DemandWorkflowTest 178，新增 4 项）；前端生产构建 162 个文件、`index.html` `bbadeb11…`（web 包 `0f6f0cb8…`），定向 e2e 通过，全量 e2e 176/177（唯一失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`）。
+- 部署：仅 app 容器重建（`ruima-survey-test-app-1`），无迁移、Nginx/compose/secrets/Dockerfile 哈希不变；JAR `5987fb8fb8c0b0212ba08bf798a9b42ec7875e2264d44d60301eecc337276549`、索引 `bbadeb11b88783ee49f91e9230870067d8d1e0997132bd614cedc39e3a87b818`、web 包 `0f6f0cb8bf3927c00f33aa053c67457cef6b3f0fcdd483e8066a9c611162c97c`；镜像 `sha256:d3f3b58a…` → `sha256:c704a41c…`，回退标签 `ruima/survey-test:pre-leader-skip-20261215-192640`，备份 `backups/leader-skip-20261215-192640`，报告 `reports/leader-skip-20261215-192640.json`。
+- 验证结果：15 个页面 200；HTTP 返回 `/` 哈希与 `bbadeb11…` 一致；marker 资源 `js/chunk-1fb589be.84bbf103.js` 200；维护账号 API 只读冒烟（capabilities/involved/ledger/adminForms/publications/column-config/required-members/未登录删除 401）通过；数据计数 19/2/5/6/5/19/37/3 前后一致；其余容器与配置未变。
+- 回退：使用 `backups/leader-skip-20261215-192640/web.tar.gz` 恢复静态（`index.html` 最后写），并使用回退标签 `ruima/survey-test:pre-leader-skip-20261215-192640` 或备份 JAR 恢复后端（旧 JAR `0b165299…`、旧 index `1997de97…`）。
+
+- 部署来源为本地工作区（后端 HEAD `205e5d1`、前端 HEAD `903f00d`）；代码已提交并推送（后端 `205e5d1`、前端 `903f00d`），文档随后提交；237 同版本后端与静态已于 2026-12-15 部署（备份/报告 `leader-skip-20261215-112935`，服务器 UTC）。
