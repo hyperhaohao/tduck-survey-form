@@ -1000,7 +1000,7 @@ class DemandWorkflowTest {
             store.one("SELECT id FROM rm_demand_publication WHERE demand_id=?", id).get("id"));
     workflow.read("DEMAND", id, 99L, 10L);
     workflow.read("PUBLICATION", publicationId, 99L, 10L);
-    workflow.deleteDemand(id, revision(id), 1L);
+    workflow.deleteDemand(id, revision(id), 50L);
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id));
     assertEquals(
@@ -1024,10 +1024,10 @@ class DemandWorkflowTest {
     outcome(id, "ACCEPTED", "PLANNED", "采纳说明", "");
     long current = revision(id);
     assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current, 30L));
-    assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current, 50L));
+    assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current - 1, 50L));
     assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current - 1, 1L));
     assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
-    workflow.deleteDemand(id, current, 1L);
+    workflow.deleteDemand(id, current, 50L);
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
 
     String other = create(101, 10L, false);
@@ -1863,16 +1863,28 @@ class DemandWorkflowTest {
     assertEquals(true, forms.info("A", null).get("deleted"));
     assertEquals(1, forms.deletedForms(1L).size());
     assertEquals(1L, number(forms.deletedForms(1L).get(0).get("demandCount")));
+    assertEquals(Boolean.TRUE, forms.deletedForms(1L).get(0).get("canRestore"));
+    assertEquals(Boolean.TRUE, forms.deletedForms(1L).get(0).get("canPurge"));
+    // 单据管理员仅看到可管理的已删除收集单且不可彻底删除；无关用户与仅平台能力用户看不到。
+    assertEquals(1, forms.deletedForms(50L).size());
+    assertEquals(Boolean.TRUE, forms.deletedForms(50L).get(0).get("canRestore"));
+    assertEquals(Boolean.FALSE, forms.deletedForms(50L).get(0).get("canPurge"));
+    assertEquals(0, forms.deletedForms(30L).size());
+    assertEquals(0, forms.deletedForms(60L).size());
+    assertThrows(BaseException.class, () -> forms.restoreCollection("A", 30L));
+    assertThrows(BaseException.class, () -> forms.restoreCollection("A", 60L));
     assertThrows(BaseException.class, () -> forms.purgeCollection("A", 1L));
-    forms.restoreCollection("A", 1L);
+    forms.restoreCollection("A", 50L);
     access.requireFill("A", 10L, false);
     assertEquals(0, forms.deletedForms(1L).size());
 
     assertThrows(BaseException.class, () -> forms.deleteCollection("A", 60L));
     assertThrows(BaseException.class, () -> forms.purgeCollection("A", 60L));
     forms.member("A", 60L, body("canManage", true), 1L);
-    assertThrows(BaseException.class, () -> forms.deleteCollection("A", 60L));
-    assertThrows(BaseException.class, () -> forms.restoreCollection("A", 60L));
+    forms.deleteCollection("A", 60L);
+    assertEquals(1, forms.deletedForms(60L).size());
+    forms.restoreCollection("A", 60L);
+    assertThrows(BaseException.class, () -> forms.purgeCollection("A", 60L));
     forms.deleteCollection("A", 1L);
     forms.restoreCollection("A", 1L);
 
@@ -1881,11 +1893,54 @@ class DemandWorkflowTest {
     jdbc.update(
         "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('D','LOGIN',FALSE,FALSE)");
     jdbc.update("INSERT INTO fm_user_form_item(form_key,form_item_id) VALUES('D','i1')");
+    assertThrows(BaseException.class, () -> forms.purgeCollection("D", 50L));
     Map<String, Object> purged = forms.purgeCollection("D", 1L);
     assertEquals(true, purged.get("purged"));
     assertEquals(0L, store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key='D'"));
     assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_form WHERE form_key='D'"));
     assertEquals(0L, store.count("SELECT COUNT(*) FROM fm_user_form_item WHERE form_key='D'"));
+  }
+
+  @Test
+  void recycleBinScopesCollectionsByManagerAndCreator() {
+    jdbc.update(
+        "INSERT INTO fm_user_form(form_key,name,description,status,user_id) VALUES('B','设备改善','测试',2,40)");
+    jdbc.update(
+        "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('B','LOGIN',TRUE,TRUE)");
+    jdbc.update(
+        "INSERT INTO rm_demand_acl(form_key,user_id,can_fill,can_handle,can_manage) VALUES('B',40,FALSE,FALSE,TRUE)");
+    // C 无 ACL 行，仅验证创建人可删除、在回收站可见并恢复。
+    jdbc.update(
+        "INSERT INTO fm_user_form(form_key,name,description,status,user_id) VALUES('C','创建单','测试',0,40)");
+    jdbc.update(
+        "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('C','LOGIN',TRUE,TRUE)");
+    forms.deleteCollection("A", 50L);
+    forms.deleteCollection("B", 40L);
+    forms.deleteCollection("C", 40L);
+
+    assertEquals(3, forms.deletedForms(1L).size());
+    assertTrue(
+        forms.deletedForms(1L).stream().allMatch(row -> Boolean.TRUE.equals(row.get("canPurge"))));
+    List<Map<String, Object>> mine = forms.deletedForms(50L);
+    assertEquals(1, mine.size());
+    assertEquals("A", mine.get(0).get("formKey"));
+    assertEquals(Boolean.FALSE, mine.get(0).get("canPurge"));
+    List<Map<String, Object>> owned = forms.deletedForms(40L);
+    assertEquals(2, owned.size());
+    assertTrue(owned.stream().anyMatch(row -> "B".equals(row.get("formKey"))));
+    assertTrue(owned.stream().anyMatch(row -> "C".equals(row.get("formKey"))));
+    assertEquals(0, forms.deletedForms(30L).size());
+    assertEquals(0, forms.deletedForms(60L).size());
+
+    assertThrows(BaseException.class, () -> forms.restoreCollection("B", 50L));
+    assertThrows(BaseException.class, () -> forms.restoreCollection("A", 40L));
+    assertThrows(BaseException.class, () -> forms.purgeCollection("A", 50L));
+    forms.restoreCollection("B", 40L);
+    forms.restoreCollection("C", 40L);
+    assertEquals(1, forms.deletedForms(1L).size());
+    assertEquals(0L, store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key='C' AND is_deleted=TRUE"));
+    forms.restoreCollection("A", 1L);
+    assertEquals(0, forms.deletedForms(1L).size());
   }
 
   @Test
@@ -2174,11 +2229,14 @@ class DemandWorkflowTest {
     assertEquals(1L, workflow.list(50L, "pending", "", "", "", "", "", "", "", 1, 20).get("total"));
 
     long restoredVersion = number(workflow.publications(20L, false).get(0).get("version"));
-    // 单据管理员可以归档/恢复，但不能删除公示。
+    // 单据管理员可删除本单公示；普通读者与经办人不能删除。
     assertThrows(
         BaseException.class,
-        () -> workflow.deletePublication(publicationId, body("version", restoredVersion), 50L));
-    workflow.deletePublication(publicationId, body("version", restoredVersion), 1L);
+        () -> workflow.deletePublication(publicationId, body("version", restoredVersion), 20L));
+    assertThrows(
+        BaseException.class,
+        () -> workflow.deletePublication(publicationId, body("version", restoredVersion), 30L));
+    workflow.deletePublication(publicationId, body("version", restoredVersion), 50L);
     assertTrue(workflow.publications(20L, false).isEmpty());
     assertTrue(workflow.publications(50L, true).isEmpty());
     assertThrows(BaseException.class, () -> workflow.publication(publicationId, 20L));
@@ -2985,13 +3043,11 @@ class DemandWorkflowTest {
                 .content("{\"revision\":" + revision(deletedId) + "}"))
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
-                .value(403));
+                .value(200));
     mvc.perform(
-            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
-                    "/demand-api/requests/" + deletedId + "/delete")
-                .header("token", "qa1")
-                .contentType("application/json")
-                .content("{\"revision\":" + revision(deletedId) + "}"))
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/admin/forms/deleted")
+                .header("token", "qa50"))
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
                 .value(200));

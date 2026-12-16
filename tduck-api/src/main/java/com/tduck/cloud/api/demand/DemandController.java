@@ -121,17 +121,17 @@ public class DemandController {
     forms.setVoided(key, flag(body.get("voided")), user(r));
     return Result.success();
   }
-  /** 全局回收站：已逻辑删除的收集单。 */
+  /** 回收站：已逻辑删除的收集单；全局管理员看全部，其他用户看可管理或本人创建的收集单。 */
   @GetMapping("/admin/forms/deleted")
   public Result<?> deletedForms(HttpServletRequest r) {
     return Result.success(forms.deletedForms(user(r)));
   }
-  /** 逻辑删除收集单到全局回收站。 */
+  /** 逻辑删除收集单到回收站。 */
   @PostMapping("/admin/forms/{key}/delete")
   public Result<?> deleteCollection(@PathVariable String key, HttpServletRequest r) {
     return Result.success(forms.deleteCollection(key, user(r)));
   }
-  /** 从全局回收站恢复收集单。 */
+  /** 从回收站恢复收集单。 */
   @PostMapping("/admin/forms/{key}/restore")
   public Result<?> restoreCollection(@PathVariable String key, HttpServletRequest r) {
     forms.restoreCollection(key, user(r));
@@ -439,7 +439,7 @@ public class DemandController {
     workflow.outcome(id, body, user(r));
     return Result.success();
   }
-  /** 仅系统管理员删除需求，原答卷保留。 */
+  /** 单据管理员或全局管理员删除需求，原答卷保留。 */
   @PostMapping("/requests/{id}/delete")
   public Result<?> deleteDemand(
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
@@ -523,7 +523,7 @@ public class DemandController {
     return Result.success(
         workflow.skipPublication(id, number(body.get("revision")), user(r)));
   }
-  /** 单据管理员归档或恢复公示；删除仅限系统管理员。 */
+  /** 单据管理员归档或恢复公示；单据管理员或全局管理员删除公示。 */
   @PostMapping("/publications/{id}/archive")
   public Result<?> archivePublication(
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {

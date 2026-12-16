@@ -507,21 +507,36 @@ public class DemandForms {
                 key);
     if (rows == 0) throw new BaseException("请先保存需求收集配置");
   }
-  /** 全局回收站：已逻辑删除的收集单、需求数量与删除审计。 */
+  /** 回收站：已逻辑删除的收集单、需求数量与删除审计；全局管理员看全部，其他用户只看可管理或本人创建的收集单。 */
   public List<Map<String, Object>> deletedForms(Long userId) {
-    access.requireGlobalAdmin(userId);
-    return store.rows(
-        "SELECT f.form_key,f.name,f.description,c.summary,c.deleted_at,c.deleted_by,u.name AS deleted_by_name,"
-            + "(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count,"
-            + "(SELECT COUNT(*) FROM fm_user_form_data x WHERE x.form_key=f.form_key) AS data_count "
-            + "FROM fm_user_form f LEFT JOIN rm_demand_form c ON c.form_key=f.form_key "
-            + "LEFT JOIN ac_user u ON u.id=c.deleted_by "
-            + "WHERE f.is_deleted=TRUE ORDER BY c.deleted_at DESC, f.update_time DESC");
+    access.requireEnabled();
+    if (userId == null) throw new BaseException("请先登录", 401);
+    boolean global = access.globalAdmin(userId);
+    List<Map<String, Object>> rows =
+        store.rows(
+            "SELECT f.form_key,f.name,f.description,c.summary,c.deleted_at,c.deleted_by,u.name AS deleted_by_name,"
+                + "(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count,"
+                + "(SELECT COUNT(*) FROM fm_user_form_data x WHERE x.form_key=f.form_key) AS data_count "
+                + "FROM fm_user_form f LEFT JOIN rm_demand_form c ON c.form_key=f.form_key "
+                + "LEFT JOIN ac_user u ON u.id=c.deleted_by "
+                + "WHERE f.is_deleted=TRUE ORDER BY c.deleted_at DESC, f.update_time DESC");
+    if (!global)
+      rows.removeIf(
+          row -> {
+            String key = String.valueOf(row.get("formKey"));
+            return !access.manage(key, userId) && !access.creator(key, userId);
+          });
+    for (Map<String, Object> row : rows) {
+      row.put("canRestore", true);
+      row.put("canPurge", global);
+    }
+    return rows;
   }
-  /** 全局管理员逻辑删除收集单到回收站；需求、答卷和附件保留。 */
+  /** 单据管理员、创建人或全局管理员逻辑删除收集单到回收站；需求、答卷和附件保留。 */
   @Transactional
   public Map<String, Object> deleteCollection(String key, Long userId) {
-    access.requireGlobalAdmin(userId);
+    if (!access.globalAdmin(userId) && !access.manage(key, userId) && !access.owner(key, userId))
+      throw new BaseException("仅该收集单的创建人或单据管理员可执行此操作", 403);
     if (store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key=?", key) == 0)
       throw new BaseException("表单不存在");
     long demands = store.count("SELECT COUNT(*) FROM rm_demand WHERE form_key=?", key);
@@ -541,10 +556,11 @@ public class DemandForms {
     result.put("dataCount", data);
     return result;
   }
-  /** 全局管理员从回收站恢复收集单。 */
+  /** 单据管理员、创建人或全局管理员从回收站恢复收集单。 */
   @Transactional
   public void restoreCollection(String key, Long userId) {
-    access.requireGlobalAdmin(userId);
+    if (!access.globalAdmin(userId) && !access.manage(key, userId) && !access.creator(key, userId))
+      throw new BaseException("仅该收集单的创建人或单据管理员可执行此操作", 403);
     if (store.count(
             "SELECT COUNT(*) FROM fm_user_form WHERE form_key=? AND is_deleted=TRUE", key)
         == 0) throw new BaseException("表单不在回收站");

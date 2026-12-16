@@ -315,6 +315,13 @@ public class DemandAccess {
                 userId)
             > 0;
   }
+  /** 是否收集单创建人（含已进入回收站的收集单）。 */
+  public boolean creator(String key, Long userId) {
+    return userId != null
+        && store.count(
+                "SELECT COUNT(*) FROM fm_user_form WHERE form_key=? AND user_id=?", key, userId)
+            > 0;
+  }
 
   /** 是否可填报：LOGIN 收集单对所有登录用户开放，指定人员只认 can_fill。 */
   public boolean canFill(Map<String, Object> form, Long userId) {

@@ -881,12 +881,12 @@ public class DemandWorkflow {
     d.put("publication", publication);
     return d;
   }
-  /** 仅系统管理员删除需求；原答卷保留，消息、已读和公示一并清理。 */
+  /** 单据管理员或全局管理员删除需求；原答卷保留，消息、已读和公示一并清理。 */
   @Transactional
   public void deleteDemand(String id, Long revision, Long userId) {
     Map<String, Object> d = demand(id, userId, null, true);
     String formKey = d.get("formKey").toString();
-    access.requireGlobalAdmin(userId);
+    access.requireManage(formKey, userId);
     checkRevision(d, revision);
     // 统一锁顺序：先需求，后公示。
     store.rows("SELECT id FROM rm_demand_publication WHERE demand_id=? FOR UPDATE", id);
@@ -1467,7 +1467,7 @@ public class DemandWorkflow {
     if (archived) notices.deleteForPublication(publicationId);
   }
 
-  /** 仅系统管理员删除公示；保留记录与审计，需求可重新发布或跳过。 */
+  /** 单据管理员或全局管理员删除公示；保留记录与审计，需求可重新发布或跳过。 */
   @Transactional
   public void deletePublication(String publicationId, Map<String, Object> body, Long userId) {
     Map<String, Object> peek =
@@ -1475,7 +1475,7 @@ public class DemandWorkflow {
     if (peek == null) throw new BaseException("公示不存在", 404);
     String demandId = peek.get("demandId").toString();
     Map<String, Object> d = demand(demandId, userId, null, true);
-    access.requireGlobalAdmin(userId);
+    access.requireManage(d.get("formKey").toString(), userId);
     Map<String, Object> old =
         store.one(
             "SELECT demand_id,version,published,deleted_at FROM rm_demand_publication WHERE id=? FOR UPDATE",
