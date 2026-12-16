@@ -2,7 +2,7 @@
 
 **瑞玛需求征集已在 http://192.168.1.240:18000 部署，沿用原填鸭界面风格，默认登录填写、可选匿名。** 本目录保留无凭据部署模板；实际配置由服务器受限运行目录维护，不复制到仓库。
 
-**2026-12-15 240 当前为显示列配置低风险修复静态版：静态 162 个文件、`index.html` `e9dfd2a2…` → `414944ae…`，web 包 `9e67ecfd…`，后端 JAR `0b165299…`、应用镜像 `sha256:d3f3b58a…` 不变。本次无迁移、Nginx 未改，详见第四十八节；上一版显示列原名称审核修复静态版见第四十七节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
+**2026-12-16 240 当前为恢复单据管理员删除权限与回收站页签版：后端 JAR `5987fb8f…` → `d3ce178b…`、应用镜像 `sha256:c704a41c…` → `sha256:146ccfb9…`，静态 162 个文件、`index.html` `bbadeb11…` → `7715f04d…`（web 包 `395b80b6…`）；无迁移、Nginx 未改，合成权限验收 64/64 通过（合成数据已清理、计数恢复基线），详见第五十一节；上一版主管本人提交跳过审批版见第五十节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
 
 ## 一、运行配置
 
@@ -553,3 +553,14 @@ sudo nginx -t
 - 回退：使用 `backups/leader-skip-20261215-192640/web.tar.gz` 恢复静态（`index.html` 最后写），并使用回退标签 `ruima/survey-test:pre-leader-skip-20261215-192640` 或备份 JAR 恢复后端（旧 JAR `0b165299…`、旧 index `1997de97…`）。
 
 - 部署来源为本地工作区（后端 HEAD `205e5d1`、前端 HEAD `903f00d`）；代码已提交并推送（后端 `205e5d1`、前端 `903f00d`），文档随后提交；237 同版本后端与静态已于 2026-12-15 部署（备份/报告 `leader-skip-20261215-112935`，服务器 UTC）。
+
+## 五十一、2026-12-16 恢复单据管理员删除权限与回收站页签
+
+- 权限与界面：`DemandWorkflow.deleteDemand`、`deletePublication` 由 `requireGlobalAdmin` 恢复为 `requireManage`；`DemandForms.deleteCollection` 允许全局管理员、单据管理员或创建人，`restoreCollection` 允许全局管理员、单据管理员或创建人（`DemandAccess.creator` 不过滤 `is_deleted`），`purgeCollection` 仍仅全局管理员；`deletedForms` 取消全局管理员限制，全局管理员见全部已删除收集单，非全局仅保留 `manage` 或创建人（含已删除）的收集单，行返回 `canRestore`/`canPurge`。前端恢复需求/公示/收集单删除入口，移除「全局回收站」工具栏按钮与弹窗，单据管理/后台管理列表页改为「收集单 / 回收站」`el-tabs` 两页签，回收站按行 `canRestore`/`canPurge` 显示恢复与彻底删除（已有需求或答卷时禁用）。
+- 测试：后端 223 项通过（DemandWorkflowTest 179）；前端生产构建 162 个文件、`index.html` `7715f04d…`（web 包 `395b80b6…`），定向 e2e 24/24 通过，全量 e2e 176/177（唯一持续失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`）。
+- 构建校验：JAR SHA256 `d3ce178bd44a4b6d79133eeff70780d9bfe201043cbc893c19fadbda69b3635e`；静态 162 个文件，`index.html` `bbadeb11…` → `7715f04df20326e8a130d14deeb9e2779216863c82ed9b8b6402799a570fc250`，web 包 `395b80b62848338cf17e934b5f8963cf8bb55203930e613d5c6cc1bc86d37973`；先非入口资源后原子替换 `index.html`，162/162 SHA256 校验通过，无残余 `.part`。marker 资源 `js/chunk-5ea00be1.abe7d091.js` 200，命中「回收站为空」「admin-recycle-panel」「admin-list-tabs」「canRestore」「canPurge」等，线上 bundle 不含「全局回收站」。
+- 部署：应用镜像 `sha256:c704a41c…` → `sha256:146ccfb90cc6237d1abe25aeebf2c6b25daf2787c8eae54528fb4fdd2aa20347`；回退标签 `ruima/survey-test:pre-recycle-20261216-135119`，备份 `/data/apps/ruima-survey-test/backups/recycle-20261216-135119`、staging `staging/recycle-20261216-135119`、报告 `reports/recycle-20261216-135119.json`；无迁移、Nginx 未改；仅 `ruima-survey-test-app-1` 重建，容器 healthy，其余容器与四份配置哈希不变。
+- 部署冒烟：15 个页面均 200；HTTP 返回 `/` 的 SHA256 与 `7715f04d…` 一致；维护账号只读 API 通过（`capabilities`/`involved` 17/`pending` 17/`handled` 0/`ledger` 19/`adminForms` 4/`publications` 4/`formSort=true`），`/admin/forms/deleted` 返回 2 行历史已删除表单且均含 `canRestore`/`canPurge`，未登录删除 401；部署前后数据计数一致（demands 19、forms 2、users 5、fm_forms 6、publications 5、notices 38、messages 19、acl 3），未写业务数据。
+- 合成权限验收：`.tools/verify-recycle240.py` 在 240 执行通过，报告 `/data/apps/ruima-survey-test/reports/verify-recycle-20261216-210435.json`，64/64 项检查通过。脚本创建 4 个合成用户、4 个合成收集单与 2 条合成需求，验证：单据管理员删除本单需求/公示/收集单成功且原答卷保留；经办人与查看授权删除需求/公示 403；单据管理员回收站仅见本单且 `canPurge=false`、无彻底删除，无 ACL 创建人可见并恢复本人收集单；跨单恢复与非全局彻底删除 403，无关用户不可见 D；全局管理员见全部、可恢复 D 并彻底删除空收集单 C/D；公示归档/恢复与收集单作废/恢复保持。`finally` 按表单 key/需求 ID 清理合成数据，残留检查全部为 0，14 张表计数恢复基线（`rm_demand` 19、`rm_demand_form` 2、`ac_user` 5、`fm_user_form` 6、`rm_demand_publication` 5、`rm_demand_notice` 38、`rm_demand_message` 19、`rm_demand_acl` 3、`rm_demand_acl_dept` 0、`rm_demand_read` 40、`rm_demand_handler_history` 3、`rm_demand_push` 22、`fm_user_form_data` 23、`fm_user_form_item` 25）。
+- 回退：从 `backups/recycle-20261216-135119/web.tar.gz` 恢复静态（`index.html` 最后写），切回 `ruima/survey-test:pre-recycle-20261216-135119` 并重启 app；无数据库变更。
+- 部署来源为本地工作区（部署时后端 HEAD `879c54d`、前端 HEAD `0fa36e1`，均为未提交修改）；代码已提交并推送 `origin/haoX/tduck-demand-loop`（后端 `6202221`、前端 `100370f`），文档随后提交；237 未更新。
