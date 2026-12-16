@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS rm_demand (
  extension_reason VARCHAR(2000) NULL, extension_apply_at TIMESTAMP NULL,
  extension_decided_by BIGINT NULL, extension_decided_at TIMESTAMP NULL, extension_comment VARCHAR(2000) NULL,
  urge_count INT NOT NULL DEFAULT 0, urged_at TIMESTAMP NULL,
+ deleted_by BIGINT NULL, deleted_at TIMESTAMP NULL,
  create_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  update_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -75,6 +76,7 @@ CREATE INDEX idx_rm_demand_submitter ON rm_demand(submitter_id,create_time);
 CREATE INDEX idx_rm_demand_handler ON rm_demand(handler_id,decision,progress);
 CREATE INDEX idx_rm_demand_due ON rm_demand(due_at);
 CREATE INDEX idx_rm_demand_form ON rm_demand(form_key,create_time);
+CREATE INDEX idx_rm_demand_deleted ON rm_demand(deleted_at);
 CREATE TABLE IF NOT EXISTS rm_demand_approval_step (
  id VARCHAR(36) PRIMARY KEY, demand_id VARCHAR(36) NOT NULL, step_no INT NOT NULL,
  dept_key VARCHAR(64) NULL, dept_name VARCHAR(512) NULL, status VARCHAR(16) NOT NULL DEFAULT 'WAITING',

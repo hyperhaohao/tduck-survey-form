@@ -45,7 +45,7 @@ public class DemandDeadlineJob {
                 + " FROM rm_demand d"
                 + " JOIN rm_demand_form c ON c.form_key=d.form_key"
                 + " JOIN fm_user_form f ON f.form_key=d.form_key AND f.is_deleted=FALSE"
-                + " WHERE d.handler_id IS NOT NULL AND d.due_at IS NOT NULL"
+                + " WHERE d.handler_id IS NOT NULL AND d.due_at IS NOT NULL AND d.deleted_at IS NULL"
                 + " AND d.decision='PENDING' AND d.approval_status IN ('NONE','APPROVED')"
                 + " AND c.collect_only=FALSE AND c.handle_reminder_mode<>'NONE'"
                 + " AND (d.extension_status IS NULL OR d.extension_status<>'PENDING')");

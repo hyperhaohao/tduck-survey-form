@@ -391,7 +391,7 @@ public class DemandWorkflow {
         sql.append('?');
         args.add(chunk.get(i));
       }
-      sql.append(')');
+      sql.append(") AND d.deleted_at IS NULL");
       for (Map<String, Object> row : store.rows(sql.toString(), args.toArray())) {
         Map<String, Object> original;
         try {
@@ -429,7 +429,7 @@ public class DemandWorkflow {
       String dueStatus,
       String view) {
     List<Object> args = new ArrayList<>();
-    StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE ");
+    StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE AND d.deleted_at IS NULL ");
     if ("managed".equals(scope)) access.requireManagedLedger(userId);
     else if ("ledger".equals(scope)) access.requireLedger(userId);
     boolean global = access.globalAdmin(userId);
@@ -597,7 +597,7 @@ public class DemandWorkflow {
     boolean global = access.globalAdmin(userId);
     DemandGrants grants = access.effectiveGrants(userId);
     List<Object> args = new ArrayList<>();
-    StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE ");
+    StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE AND d.deleted_at IS NULL ");
     DemandScope.apply(scope, userId, global, grants, where, args);
     List<Object> selectArgs = new ArrayList<>();
     String pendingExpression;
@@ -656,7 +656,10 @@ public class DemandWorkflow {
   public Map<String, Object> demand(String demandId, Long userId, String queryCode, boolean lock) {
     access.requireEnabled();
     Map<String, Object> d =
-        store.one("SELECT * FROM rm_demand WHERE id=?" + (lock ? " FOR UPDATE" : ""), demandId);
+        store.one(
+            "SELECT * FROM rm_demand WHERE id=? AND deleted_at IS NULL"
+                + (lock ? " FOR UPDATE" : ""),
+            demandId);
     if (d == null) throw new BaseException("需求不存在或无权访问", 403);
     String formKey = d.get("formKey").toString();
     boolean visible = access.canView(formKey, d.get("departmentKeys"), userId);
@@ -881,13 +884,82 @@ public class DemandWorkflow {
     d.put("publication", publication);
     return d;
   }
-  /** 单据管理员或全局管理员删除需求；原答卷保留，消息、已读和公示一并清理。 */
+  /** 单据管理员或全局管理员把需求移入回收站；保留公示、消息、审批、已读、经办历史，原答卷保留。 */
   @Transactional
   public void deleteDemand(String id, Long revision, Long userId) {
     Map<String, Object> d = demand(id, userId, null, true);
     String formKey = d.get("formKey").toString();
     access.requireManage(formKey, userId);
     checkRevision(d, revision);
+    int changed =
+        store.update(
+            "UPDATE rm_demand SET deleted_at=CURRENT_TIMESTAMP,deleted_by=?,revision=revision+1,update_time=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND revision=?",
+            userId,
+            id,
+            revision);
+    if (changed == 0) throw new BaseException("需求已更新，请刷新后重试", 409);
+    // 回收站期间不发送钉钉待办/提醒；站内通知保留，恢复后重新可见，彻底删除时清理。
+    notices.cancelPushForDemand(id);
+    log.info("需求移入回收站 id={} formKey={} operator={}", id, formKey, userId);
+  }
+  /** 需求回收站：全局管理员看全部，其他用户仅看可管理收集单下的已删除需求。 */
+  public List<Map<String, Object>> deletedDemands(Long userId) {
+    access.requireEnabled();
+    if (userId == null) throw new BaseException("请先登录", 401);
+    boolean global = access.globalAdmin(userId);
+    List<Map<String, Object>> rows =
+        store.rows(
+            "SELECT d.id,d.form_key,d.request_no,d.title,d.submitter_name,d.department,d.anonymous,d.deleted_at,d.deleted_by,u.name AS deleted_by_name,f.name AS form_name"
+                + " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key AND f.is_deleted=FALSE"
+                + " LEFT JOIN ac_user u ON u.id=d.deleted_by"
+                + " WHERE d.deleted_at IS NOT NULL ORDER BY d.deleted_at DESC,d.id DESC");
+    if (!global)
+      rows.removeIf(row -> !access.manage(String.valueOf(row.get("formKey")), userId));
+    for (Map<String, Object> row : rows) {
+      List<String> department =
+          formFields.resolve(row.get("department"), null, flag(row.get("anonymous")));
+      row.put(
+          "departmentText",
+          department == null || department.isEmpty() ? "" : String.join("、", department));
+      row.remove("department");
+      row.remove("anonymous");
+      row.put("canRestore", true);
+      row.put("canPurge", global);
+    }
+    return rows;
+  }
+  /** 从回收站恢复需求：需所属收集单未删除且当前用户可管理该收集单。 */
+  @Transactional
+  public void restoreDemand(String id, Long userId) {
+    access.requireEnabled();
+    if (userId == null) throw new BaseException("请先登录", 401);
+    Map<String, Object> d =
+        store.one(
+            "SELECT d.id,d.form_key,d.deleted_at,f.is_deleted AS form_deleted"
+                + " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key WHERE d.id=? FOR UPDATE",
+            id);
+    if (d == null) throw new BaseException("需求不存在", 404);
+    String formKey = d.get("formKey").toString();
+    access.requireManage(formKey, userId);
+    if (d.get("deletedAt") == null) throw new BaseException("需求不在回收站", 409);
+    if (flag(d.get("formDeleted")))
+      throw new BaseException("所属收集单已删除，请先恢复收集单", 409);
+    store.update(
+        "UPDATE rm_demand SET deleted_at=NULL,deleted_by=NULL,revision=revision+1,update_time=CURRENT_TIMESTAMP WHERE id=?",
+        id);
+    message(id, userId, "EVENT", "从回收站恢复需求");
+    log.info("恢复需求 id={} formKey={} operator={}", id, formKey, userId);
+  }
+  /** 彻底删除仅全局管理员可执行，且仅限回收站中的需求；清理关联记录但保留原答卷。 */
+  @Transactional
+  public void purgeDemand(String id, Long userId) {
+    access.requireGlobalAdmin(userId);
+    Map<String, Object> d =
+        store.one("SELECT id,form_key,deleted_at FROM rm_demand WHERE id=? FOR UPDATE", id);
+    if (d == null) throw new BaseException("需求不存在", 404);
+    if (d.get("deletedAt") == null)
+      throw new BaseException("仅回收站中的需求可以彻底删除", 409);
+    String formKey = d.get("formKey").toString();
     // 统一锁顺序：先需求，后公示。
     store.rows("SELECT id FROM rm_demand_publication WHERE demand_id=? FOR UPDATE", id);
     store.update(
@@ -903,7 +975,7 @@ public class DemandWorkflow {
     store.update("DELETE FROM rm_demand_read WHERE object_type='DEMAND' AND object_id=?", id);
     notices.deleteForDemand(id);
     store.update("DELETE FROM rm_demand WHERE id=?", id);
-    log.info("删除需求 id={} formKey={} operator={}", id, formKey, userId);
+    log.info("彻底删除需求 id={} formKey={} operator={}", id, formKey, userId);
   }
   /** 兼容旧调用：不设置处理时限。自身也标注事务，避免类内自调用绕过代理。 */
   @Transactional
@@ -1163,7 +1235,7 @@ public class DemandWorkflow {
     access.requireEnabled();
     Map<String, Object> d =
         store.one(
-            "SELECT id,form_key,submitter_id,anonymous,handler_id,title FROM rm_demand WHERE id=? FOR UPDATE",
+            "SELECT id,form_key,submitter_id,anonymous,handler_id,title FROM rm_demand WHERE id=? AND deleted_at IS NULL FOR UPDATE",
             id);
     if (d == null) throw new BaseException("需求不存在或无权访问", 403);
     if (userId == null
@@ -1228,7 +1300,7 @@ public class DemandWorkflow {
     DemandGrants grants = access.effectiveGrants(userId);
     StringBuilder sql =
         new StringBuilder(
-            "SELECT p.id,p.demand_id,p.mode,p.summary,p.version,p.archived_at,p.title AS brief_title,d.title,d.request_no,d.submitter_name,d.decision,d.progress,d.create_time,d.update_time,d.form_key,u.name AS form_name,h.name AS handler_name,CASE WHEN p.version>COALESCE(r.seen_version,0) THEN TRUE ELSE FALSE END AS unread FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN rm_demand_form f ON f.form_key=d.form_key JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_read r ON r.object_type='PUBLICATION' AND r.object_id=p.id AND r.user_id=? WHERE p.published=TRUE AND p.deleted_at IS NULL");
+            "SELECT p.id,p.demand_id,p.mode,p.summary,p.version,p.archived_at,p.title AS brief_title,d.title,d.request_no,d.submitter_name,d.decision,d.progress,d.create_time,d.update_time,d.form_key,u.name AS form_name,h.name AS handler_name,CASE WHEN p.version>COALESCE(r.seen_version,0) THEN TRUE ELSE FALSE END AS unread FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN rm_demand_form f ON f.form_key=d.form_key JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_read r ON r.object_type='PUBLICATION' AND r.object_id=p.id AND r.user_id=? WHERE p.published=TRUE AND p.deleted_at IS NULL AND d.deleted_at IS NULL");
     List<Object> args = new ArrayList<>();
     args.add(userId);
     if (!includeArchived) {
@@ -1282,7 +1354,7 @@ public class DemandWorkflow {
     if (userId == null) throw new BaseException("请先登录", 401);
     Map<String, Object> p =
         store.one(
-            "SELECT p.id,p.demand_id,p.mode,p.title,p.summary,p.content,p.version,p.archived_at,d.title AS demand_title,d.form_key,u.name AS form_name FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE WHERE p.id=? AND p.published=TRUE AND p.deleted_at IS NULL",
+            "SELECT p.id,p.demand_id,p.mode,p.title,p.summary,p.content,p.version,p.archived_at,d.title AS demand_title,d.form_key,u.name AS form_name FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE WHERE p.id=? AND p.published=TRUE AND p.deleted_at IS NULL AND d.deleted_at IS NULL",
             id);
     if (p == null) throw new BaseException("公示不存在或已删除", 403);
     String formKey = p.get("formKey").toString();

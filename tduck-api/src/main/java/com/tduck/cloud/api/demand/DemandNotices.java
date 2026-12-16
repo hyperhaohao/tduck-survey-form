@@ -48,23 +48,26 @@ public class DemandNotices {
   public long unread(Long userId) {
     if (userId == null) return 0;
     return store.count(
-        "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=? AND read_at IS NULL", userId);
+        "SELECT COUNT(*) FROM rm_demand_notice n WHERE n.user_id=? AND n.read_at IS NULL AND (n.demand_id IS NULL OR EXISTS(SELECT 1 FROM rm_demand d WHERE d.id=n.demand_id AND d.deleted_at IS NULL))",
+        userId);
   }
 
   /** 当前用户的消息列表；包含已读，支持类型与未读筛选。 */
   public Map<String, Object> list(
       Long userId, String kind, boolean unreadOnly, int page, int size) {
     if (userId == null) throw new BaseException("请先登录", 401);
-    StringBuilder where = new StringBuilder(" WHERE user_id=?");
+    StringBuilder where =
+        new StringBuilder(
+            " WHERE n.user_id=? AND (n.demand_id IS NULL OR EXISTS(SELECT 1 FROM rm_demand d WHERE d.id=n.demand_id AND d.deleted_at IS NULL))");
     List<Object> args = new ArrayList<>();
     args.add(userId);
     if (kind != null && !kind.trim().isEmpty()) {
-      where.append(" AND kind=?");
+      where.append(" AND n.kind=?");
       args.add(kind.trim().toUpperCase(Locale.ROOT));
     }
-    if (unreadOnly) where.append(" AND read_at IS NULL");
+    if (unreadOnly) where.append(" AND n.read_at IS NULL");
     long total =
-        store.count("SELECT COUNT(*)" + " FROM rm_demand_notice" + where, args.toArray());
+        store.count("SELECT COUNT(*)" + " FROM rm_demand_notice n" + where, args.toArray());
     int limit = Math.min(100, Math.max(1, size));
     int current = Math.max(1, page);
     List<Object> pageArgs = new ArrayList<>(args);
@@ -72,10 +75,10 @@ public class DemandNotices {
     pageArgs.add((current - 1) * limit);
     List<Map<String, Object>> rows =
         store.rows(
-            "SELECT id,kind,form_key,demand_id,publication_id,round_no,step_no,title,content,read_at,create_time"
-                + " FROM rm_demand_notice"
+            "SELECT n.id,n.kind,n.form_key,n.demand_id,n.publication_id,n.round_no,n.step_no,n.title,n.content,n.read_at,n.create_time"
+                + " FROM rm_demand_notice n"
                 + where
-                + " ORDER BY create_time DESC,id DESC LIMIT ? OFFSET ?",
+                + " ORDER BY n.create_time DESC,n.id DESC LIMIT ? OFFSET ?",
             pageArgs.toArray());
     for (Map<String, Object> row : rows) row.put("unread", row.get("readAt") == null);
     Map<String, Object> result = new LinkedHashMap<>();
@@ -103,7 +106,7 @@ public class DemandNotices {
   public int readAll(Long userId) {
     if (userId == null) throw new BaseException("请先登录", 401);
     return store.update(
-        "UPDATE rm_demand_notice SET read_at=CURRENT_TIMESTAMP WHERE user_id=? AND read_at IS NULL",
+        "UPDATE rm_demand_notice n SET read_at=CURRENT_TIMESTAMP WHERE n.user_id=? AND n.read_at IS NULL AND (n.demand_id IS NULL OR EXISTS(SELECT 1 FROM rm_demand d WHERE d.id=n.demand_id AND d.deleted_at IS NULL))",
         userId);
   }
 
@@ -762,6 +765,11 @@ public class DemandNotices {
 
   private Timestamp startOfDay(Timestamp now) {
     return Timestamp.from(now.toInstant().atZone(zone()).toLocalDate().atStartOfDay(zone()).toInstant());
+  }
+
+  /** 需求移入回收站时只取消待发钉钉推送，站内通知保留到恢复或彻底删除。 */
+  public void cancelPushForDemand(String demandId) {
+    if (demandId != null && push != null) push.cancelDemand(demandId);
   }
 
   public void deleteForDemand(String demandId) {

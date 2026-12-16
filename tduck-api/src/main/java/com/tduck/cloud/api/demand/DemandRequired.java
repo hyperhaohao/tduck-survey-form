@@ -46,7 +46,7 @@ public class DemandRequired {
         start == null
             ? 0
             : store.count(
-                "SELECT COUNT(*) FROM rm_demand WHERE form_key=? AND anonymous=TRUE AND create_time>=?",
+                "SELECT COUNT(*) FROM rm_demand WHERE form_key=? AND anonymous=TRUE AND deleted_at IS NULL AND create_time>=?",
                 key,
                 start);
     result.put("members", members);
@@ -231,7 +231,7 @@ public class DemandRequired {
     if (roundStart == null) return ids;
     for (Map<String, Object> row :
         store.rows(
-            "SELECT DISTINCT submitter_id FROM rm_demand WHERE form_key=? AND anonymous=FALSE AND submitter_id IS NOT NULL AND create_time>=?",
+            "SELECT DISTINCT submitter_id FROM rm_demand WHERE form_key=? AND anonymous=FALSE AND submitter_id IS NOT NULL AND deleted_at IS NULL AND create_time>=?",
             key,
             roundStart))
       add(ids, row.get("submitterId"));
@@ -262,7 +262,7 @@ public class DemandRequired {
   private boolean submitted(String key, Long userId, Timestamp roundStart) {
     if (roundStart == null) return false;
     return store.count(
-            "SELECT COUNT(*) FROM rm_demand WHERE form_key=? AND submitter_id=? AND anonymous=FALSE AND create_time>=?",
+            "SELECT COUNT(*) FROM rm_demand WHERE form_key=? AND submitter_id=? AND anonymous=FALSE AND deleted_at IS NULL AND create_time>=?",
             key,
             userId,
             roundStart)

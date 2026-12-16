@@ -43,7 +43,8 @@ public class DemandPublicationBrief {
 
   /** 拼装交给模型的工单内容；只包含公开展示可见的内容，不含内部备注、草稿和操作记录。 */
   String input(String demandId, Long userId) {
-    Map<String, Object> d = store.one("SELECT * FROM rm_demand WHERE id=?", demandId);
+    Map<String, Object> d =
+        store.one("SELECT * FROM rm_demand WHERE id=? AND deleted_at IS NULL", demandId);
     if (d == null) throw new BaseException("需求不存在或无权访问", 403);
     String formKey = String.valueOf(d.get("formKey"));
     access.requireManage(formKey, userId);

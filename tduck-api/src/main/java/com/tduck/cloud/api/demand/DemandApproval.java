@@ -94,7 +94,7 @@ public class DemandApproval {
   public void decide(String demandId, Map<String, Object> body, Long userId) {
     access.requireEnabled();
     Map<String, Object> demand =
-        store.one("SELECT * FROM rm_demand WHERE id=? FOR UPDATE", demandId);
+        store.one("SELECT * FROM rm_demand WHERE id=? AND deleted_at IS NULL FOR UPDATE", demandId);
     if (demand == null) throw new BaseException("需求不存在或无权访问", 403);
     if (!PENDING.equals(str(demand.get("approvalStatus"))))
       throw new BaseException("需求不在审批中", 409);
@@ -287,7 +287,7 @@ public class DemandApproval {
             "SELECT s.demand_id,u.name FROM rm_demand_approval_step s "
                 + "JOIN rm_demand_dept_leader l ON l.dept_key=s.dept_key "
                 + "JOIN ac_user u ON u.id=l.user_id AND u.deleted=FALSE "
-                + "JOIN rm_demand d ON d.id=s.demand_id "
+                + "JOIN rm_demand d ON d.id=s.demand_id AND d.deleted_at IS NULL "
                 + "WHERE s.demand_id IN ("
                 + placeholders
                 + ") AND s.status='PENDING' AND l.user_id<>d.submitter_id "

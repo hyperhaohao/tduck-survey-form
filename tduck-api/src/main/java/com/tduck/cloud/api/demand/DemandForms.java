@@ -31,7 +31,7 @@ public class DemandForms {
     boolean global = access.globalAdmin(userId);
     StringBuilder sql =
         new StringBuilder(
-            "SELECT f.form_key,f.name,f.description,f.status,c.summary,c.visibility,c.collect_only,c.allow_anonymous,c.published,c.end_time,c.voided,c.revision,c.sort_no,c.round_mode,c.round_period,c.round_day,c.round_no,c.round_start_time,c.round_end_time,c.reminder_mode,c.require_members,c.requires_leader_approval,c.approval_mode,c.handle_days,c.due_warn_hours,c.handle_reminder_mode,(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count FROM fm_user_form f "
+            "SELECT f.form_key,f.name,f.description,f.status,c.summary,c.visibility,c.collect_only,c.allow_anonymous,c.published,c.end_time,c.voided,c.revision,c.sort_no,c.round_mode,c.round_period,c.round_day,c.round_no,c.round_start_time,c.round_end_time,c.reminder_mode,c.require_members,c.requires_leader_approval,c.approval_mode,c.handle_days,c.due_warn_hours,c.handle_reminder_mode,(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key AND d.deleted_at IS NULL) AS demand_count FROM fm_user_form f "
                 + (management ? "LEFT" : "INNER")
                 + " JOIN rm_demand_form c ON c.form_key=f.form_key WHERE f.is_deleted=FALSE AND (f.is_folder=FALSE OR f.is_folder IS NULL)");
     List<Object> args = new ArrayList<>();
@@ -515,7 +515,7 @@ public class DemandForms {
     List<Map<String, Object>> rows =
         store.rows(
             "SELECT f.form_key,f.name,f.description,c.summary,c.deleted_at,c.deleted_by,u.name AS deleted_by_name,"
-                + "(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count,"
+                + "(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key AND d.deleted_at IS NULL) AS demand_count,"
                 + "(SELECT COUNT(*) FROM fm_user_form_data x WHERE x.form_key=f.form_key) AS data_count "
                 + "FROM fm_user_form f LEFT JOIN rm_demand_form c ON c.form_key=f.form_key "
                 + "LEFT JOIN ac_user u ON u.id=c.deleted_by "
@@ -574,6 +574,7 @@ public class DemandForms {
     access.requireGlobalAdmin(userId);
     if (store.count("SELECT COUNT(*) FROM fm_user_form WHERE form_key=?", key) == 0)
       throw new BaseException("表单不存在");
+    // 含回收站中的软删需求：保留需求/答卷时禁止彻底删除，确保需求可恢复。
     long demands = store.count("SELECT COUNT(*) FROM rm_demand WHERE form_key=?", key);
     long data = store.count("SELECT COUNT(*) FROM fm_user_form_data WHERE form_key=?", key);
     if (demands > 0 || data > 0)

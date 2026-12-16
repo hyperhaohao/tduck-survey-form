@@ -986,7 +986,7 @@ class DemandWorkflowTest {
   }
 
   @Test
-  void managerDeletesDemandAndWorkflowArtifactsButKeepsAnswer() {
+  void managerDeletesDemandToRecycleBinAndRestoresIt() {
     String id = create(100, 10L, false);
     assignTo(id, 30);
     outcome(id, "ACCEPTED", "PLANNED", "采纳说明", "");
@@ -1000,11 +1000,79 @@ class DemandWorkflowTest {
             store.one("SELECT id FROM rm_demand_publication WHERE demand_id=?", id).get("id"));
     workflow.read("DEMAND", id, 99L, 10L);
     workflow.read("PUBLICATION", publicationId, 99L, 10L);
+    long messages = store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id);
+    long history =
+        store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id);
+    long demandNotices =
+        store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id);
+    assertTrue(messages > 0 && history > 0 && demandNotices > 0);
+
     workflow.deleteDemand(id, revision(id), 50L);
-    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
-    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id));
+    Map<String, Object> deletedRow =
+        store.one("SELECT deleted_at,deleted_by FROM rm_demand WHERE id=?", id);
+    assertNotNull(deletedRow);
+    assertNotNull(deletedRow.get("deletedAt"));
+    assertEquals(50L, number(deletedRow.get("deletedBy")));
+    assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
+    assertEquals(messages, store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id));
     assertEquals(
-        0L, store.count("SELECT COUNT(*) FROM rm_demand_publication WHERE demand_id=?", id));
+        history, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
+    assertEquals(
+        demandNotices, store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id));
+    assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand_publication WHERE demand_id=?", id));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_read WHERE object_type='DEMAND' AND object_id=?", id));
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_read WHERE object_type='PUBLICATION' AND object_id=?",
+            publicationId));
+    assertEquals(1L, store.count("SELECT COUNT(*) FROM fm_user_form_data WHERE id=100"));
+
+    assertThrows(BaseException.class, () -> workflow.demand(id, 50L, null, false));
+    assertTrue(listScope(50L, "ledger").isEmpty());
+    assertTrue(workflow.summary(50L, "ledger").isEmpty());
+    assertTrue(
+        workflow.publications(10L, false).stream()
+            .noneMatch(row -> id.equals(String.valueOf(row.get("demandId")))));
+    assertThrows(BaseException.class, () -> workflow.publication(publicationId, 10L));
+
+    Map<String, Object> mine =
+        workflow.deletedDemands(50L).stream()
+            .filter(row -> id.equals(String.valueOf(row.get("id"))))
+            .findFirst()
+            .orElse(null);
+    assertNotNull(mine);
+    assertEquals(Boolean.TRUE, mine.get("canRestore"));
+    assertEquals(Boolean.FALSE, mine.get("canPurge"));
+    Map<String, Object> global =
+        workflow.deletedDemands(1L).stream()
+            .filter(row -> id.equals(String.valueOf(row.get("id"))))
+            .findFirst()
+            .orElse(null);
+    assertNotNull(global);
+    assertEquals(Boolean.TRUE, global.get("canPurge"));
+    assertTrue(workflow.deletedDemands(30L).isEmpty());
+    assertTrue(workflow.deletedDemands(10L).isEmpty());
+
+    assertThrows(BaseException.class, () -> workflow.restoreDemand(id, 30L));
+    assertThrows(BaseException.class, () -> workflow.purgeDemand(id, 50L));
+    workflow.restoreDemand(id, 50L);
+    assertNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", id).get("deletedAt"));
+    assertEquals(1, listScope(50L, "ledger").size());
+    assertEquals(id, String.valueOf(workflow.detail(id, 50L, null).get("id")));
+    assertEquals(publicationId, String.valueOf(workflow.publication(publicationId, 10L).get("id")));
+    assertEquals(messages + 1, store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id));
+    assertEquals(history, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
+    assertEquals(0L, workflow.deletedDemands(1L).size());
+
+    workflow.deleteDemand(id, revision(id), 50L);
+    workflow.purgeDemand(id, 1L);
+    assertNull(store.one("SELECT id FROM rm_demand WHERE id=?", id));
+    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_message WHERE demand_id=?", id));
+    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_publication WHERE demand_id=?", id));
     assertEquals(
         0L,
         store.count(
@@ -1014,7 +1082,12 @@ class DemandWorkflowTest {
         store.count(
             "SELECT COUNT(*) FROM rm_demand_read WHERE object_type='PUBLICATION' AND object_id=?",
             publicationId));
+    assertEquals(
+        0L, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
+    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id));
     assertEquals(1L, store.count("SELECT COUNT(*) FROM fm_user_form_data WHERE id=100"));
+    assertThrows(BaseException.class, () -> workflow.restoreDemand(id, 1L));
+    assertThrows(BaseException.class, () -> workflow.purgeDemand(id, 1L));
   }
 
   @Test
@@ -1027,12 +1100,158 @@ class DemandWorkflowTest {
     assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current - 1, 50L));
     assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current - 1, 1L));
     assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
+    assertNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", id).get("deletedAt"));
+    assertThrows(BaseException.class, () -> workflow.purgeDemand(id, 1L));
     workflow.deleteDemand(id, current, 50L);
-    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
+    assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
+    assertNotNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", id).get("deletedAt"));
+    assertThrows(BaseException.class, () -> workflow.deleteDemand(id, current + 1, 50L));
+    assertThrows(BaseException.class, () -> workflow.restoreDemand(id, 30L));
+    workflow.restoreDemand(id, 1L);
+    assertNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", id).get("deletedAt"));
 
     String other = create(101, 10L, false);
     workflow.deleteDemand(other, revision(other), 1L);
-    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", other));
+    assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", other));
+    Map<String, Object> row = store.one("SELECT deleted_at,deleted_by FROM rm_demand WHERE id=?", other);
+    assertNotNull(row.get("deletedAt"));
+    assertEquals(1L, number(row.get("deletedBy")));
+  }
+
+  @Test
+  void demandRecycleBinScopesByCollectionAndHidesDeletedCollection() {
+    jdbc.update(
+        "INSERT INTO fm_user_form(form_key,name,description,status,is_deleted,is_folder,user_id) VALUES('B','设备改善','测试',2,FALSE,FALSE,40)");
+    jdbc.update(
+        "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('B','LOGIN',TRUE,TRUE)");
+    jdbc.update(
+        "INSERT INTO rm_demand_acl(form_key,user_id,can_fill,can_handle,can_manage) VALUES('B',40,TRUE,FALSE,TRUE)");
+    String dA = create(100, 10L, false);
+    String dB = create("B", 101, 40L, false);
+    workflow.deleteDemand(dA, revision(dA), 50L);
+    workflow.deleteDemand(dB, revision(dB), 40L);
+
+    assertEquals(2, workflow.deletedDemands(1L).size());
+    assertTrue(
+        workflow.deletedDemands(1L).stream().allMatch(row -> Boolean.TRUE.equals(row.get("canPurge"))));
+    List<Map<String, Object>> managerA = workflow.deletedDemands(50L);
+    assertEquals(1, managerA.size());
+    assertEquals(dA, String.valueOf(managerA.get(0).get("id")));
+    assertEquals(Boolean.FALSE, managerA.get(0).get("canPurge"));
+    List<Map<String, Object>> managerB = workflow.deletedDemands(40L);
+    assertEquals(1, managerB.size());
+    assertEquals(dB, String.valueOf(managerB.get(0).get("id")));
+    assertTrue(workflow.deletedDemands(30L).isEmpty());
+    assertThrows(BaseException.class, () -> workflow.restoreDemand(dA, 40L));
+    assertThrows(BaseException.class, () -> workflow.restoreDemand(dB, 50L));
+    assertThrows(BaseException.class, () -> workflow.purgeDemand(dA, 40L));
+
+    Map<String, Object> formA =
+        forms.list(1L, true).stream()
+            .filter(row -> "A".equals(String.valueOf(row.get("formKey"))))
+            .findFirst()
+            .orElseThrow(AssertionError::new);
+    assertEquals(0L, number(formA.get("demandCount")));
+    assertThrows(BaseException.class, () -> forms.purgeCollection("A", 1L));
+
+    forms.deleteCollection("A", 50L);
+    assertTrue(workflow.deletedDemands(50L).isEmpty());
+    assertEquals(1, workflow.deletedDemands(1L).size());
+    BaseException hidden =
+        assertThrows(BaseException.class, () -> workflow.restoreDemand(dA, 50L));
+    assertEquals(409, hidden.getCode());
+    assertEquals(
+        0L,
+        number(
+            forms.deletedForms(1L).stream()
+                .filter(row -> "A".equals(String.valueOf(row.get("formKey"))))
+                .findFirst()
+                .orElseThrow(AssertionError::new)
+                .get("demandCount")));
+    forms.restoreCollection("A", 50L);
+    assertEquals(2, workflow.deletedDemands(1L).size());
+    assertEquals(1, workflow.deletedDemands(50L).size());
+    workflow.restoreDemand(dA, 50L);
+    workflow.restoreDemand(dB, 40L);
+    assertEquals(1, listScope(50L, "ledger").size());
+  }
+
+  @Test
+  void deletedDemandHiddenFromCountsNoticesRemindersApprovalAndRequired() {
+    // 必填与匿名统计排除回收站中的需求。
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1'),(20,'D2')");
+    configureRound("SINGLE", null, in(3600000), false, "DEFAULT");
+    saveRequired("USER", 20, "DEPT", "D1");
+    String id = create(100, 10L, false);
+    String anonymous = create(102, null, true);
+    assertEquals(1L, number(((Map<String, Object>) required.settings("A", 1L).get("stats")).get("submitted")));
+    assertEquals(1L, number(((Map<String, Object>) required.settings("A", 1L).get("stats")).get("anonymous")));
+
+    assignTo(id, 30);
+    Timestamp due = in(3600000);
+    workflow.assign(id, 30L, due, revision(id), 1L);
+    workflow.reply(id, "REPLY", "正式回复", 30L);
+    workflow.publish(
+        id,
+        body("published", true, "version", 0, "title", "公示标题", "summary", "摘要", "content", "正文"),
+        50L);
+    assertTrue(notices.unread(10L) > 0);
+    assertTrue(number(access.capabilities(10L).get("mineUnread")) > 0);
+    assertTrue(number(access.capabilities(10L).get("publicationUnread")) > 0);
+    assertEquals(1L, number(access.capabilities(30L).get("pending")));
+
+    workflow.deleteDemand(id, revision(id), 50L);
+    workflow.deleteDemand(anonymous, revision(anonymous), 1L);
+    assertEquals(0L, number(access.capabilities(10L).get("mineUnread")));
+    assertEquals(0L, number(access.capabilities(10L).get("publicationUnread")));
+    assertEquals(0L, number(access.capabilities(10L).get("noticeUnread")));
+    assertEquals(0L, number(access.capabilities(30L).get("pending")));
+    assertEquals(0L, number(access.capabilities(50L).get("pending")));
+    assertEquals(0L, notices.unread(10L));
+    Map<String, Object> noticePage = notices.list(10L, "", false, 1, 20);
+    assertEquals(0L, number(noticePage.get("total")));
+    assertEquals(
+        0L,
+        deadlineJob.run(due.toLocalDateTime().plusHours(1)));
+    assertEquals(
+        0L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=? AND kind IN (?,?)",
+            30L,
+            DemandNotices.HANDLER_OVERDUE,
+            DemandNotices.HANDLER_DUE));
+    Map<String, Object> reqStats = (Map<String, Object>) required.settings("A", 1L).get("stats");
+    assertEquals(0L, number(reqStats.get("submitted")));
+    assertEquals(0L, number(reqStats.get("anonymous")));
+    assertFalse(flag(required.employeeState("A", 20L).get("submitted")));
+
+    workflow.restoreDemand(id, 50L);
+    workflow.restoreDemand(anonymous, 1L);
+    assertTrue(notices.unread(10L) > 0);
+    assertEquals(1L, number(access.capabilities(30L).get("pending")));
+    assertEquals(
+        1L, number(((Map<String, Object>) required.settings("A", 1L).get("stats")).get("anonymous")));
+  }
+
+  @Test
+  void deletedDemandCannotBeApproved() {
+    setupLeader(10L, "D1", 20L);
+    configureApprovalMode("DIRECT");
+    String id = create(100, 10L, false);
+    assertEquals(
+        "PENDING",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
+    workflow.deleteDemand(id, revision(id), 50L);
+    long revision =
+        number(store.one("SELECT revision FROM rm_demand WHERE id=?", id).get("revision"));
+    BaseException error =
+        assertThrows(
+            BaseException.class,
+            () -> approval.decide(id, body("revision", revision, "decision", "APPROVE"), 20L));
+    assertEquals(403, error.getCode());
+    assertEquals(
+        "PENDING",
+        store.one("SELECT approval_status FROM rm_demand WHERE id=?", id).get("approvalStatus"));
   }
 
   @Test
@@ -1539,6 +1758,9 @@ class DemandWorkflowTest {
     assertEquals(
         2L, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
     workflow.deleteDemand(id, revision(id), 1L);
+    assertEquals(
+        2L, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
+    workflow.purgeDemand(id, 1L);
     assertEquals(
         0L, store.count("SELECT COUNT(*) FROM rm_demand_handler_history WHERE demand_id=?", id));
   }
@@ -2465,7 +2687,9 @@ class DemandWorkflowTest {
             store.one("SELECT public_version FROM rm_demand WHERE id=?", id).get("publicVersion"));
     workflow.read("DEMAND", id, version, 1L);
     workflow.deleteDemand(id, revision(id), 1L);
-    assertEquals(0L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
+    assertEquals(1L, store.count("SELECT COUNT(*) FROM rm_demand WHERE id=?", id));
+    assertNotNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", id).get("deletedAt"));
+    assertTrue(workflow.deletedDemands(1L).stream().anyMatch(row -> id.equals(String.valueOf(row.get("id")))));
   }
 
   @Test
@@ -3041,6 +3265,92 @@ class DemandWorkflowTest {
                 .header("token", "qa50")
                 .contentType("application/json")
                 .content("{\"revision\":" + revision(deletedId) + "}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200));
+    assertNotNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", deletedId).get("deletedAt"));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted")
+                .header("token", "qa50"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.length()")
+                .value(1))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].id")
+                .value(deletedId))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].canPurge")
+                .value(false));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted")
+                .header("token", "qa30"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.length()")
+                .value(0));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted")
+                .header("token", "qa1"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].canPurge")
+                .value(true));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/" + deletedId)
+                .header("token", "qa10"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(403));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/requests/" + deletedId + "/purge")
+                .header("token", "qa50"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(403));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/requests/" + deletedId + "/restore")
+                .header("token", "qa30"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(403));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/requests/" + deletedId + "/restore")
+                .header("token", "qa50"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200));
+    assertNull(store.one("SELECT deleted_at FROM rm_demand WHERE id=?", deletedId).get("deletedAt"));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted")
+                .header("token", "qa1"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.length()")
+                .value(0));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/requests/" + deletedId + "/delete")
+                .header("token", "qa50")
+                .contentType("application/json")
+                .content("{\"revision\":" + revision(deletedId) + "}"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/demand-api/requests/" + deletedId + "/purge")
+                .header("token", "qa1"))
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
                 .value(200));
@@ -3790,7 +4100,7 @@ class DemandWorkflowTest {
   }
 
   @Test
-  void deletingDemandClearsNotices() {
+  void deletingDemandHidesNoticesAndPurgeClearsThem() {
     String id = create(9070, 10L, false);
     assignTo(id, 30);
     outcome(id, "ACCEPTED", "PLANNED", "采纳说明", "");
@@ -3808,9 +4118,15 @@ class DemandWorkflowTest {
             "version",
             0),
         50L);
-    assertTrue(
-        store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id) > 0);
+    long preserved =
+        store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id);
+    assertTrue(preserved > 0);
     workflow.deleteDemand(id, revision(id), 1L);
+    assertEquals(
+        preserved, store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id));
+    assertEquals(0L, notices.unread(10L));
+    assertEquals(0L, number(notices.list(10L, "", false, 1, 20).get("total")));
+    workflow.purgeDemand(id, 1L);
     assertEquals(
         0L, store.count("SELECT COUNT(*) FROM rm_demand_notice WHERE demand_id=?", id));
   }

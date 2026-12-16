@@ -310,6 +310,11 @@ public class DemandController {
       @RequestParam(defaultValue = "mine") String scope, HttpServletRequest r) {
     return Result.success(workflow.summary(user(r), scope));
   }
+  /** 回收站：已删除需求；全局管理员看全部，其他用户仅看可管理收集单下的已删除需求。 */
+  @GetMapping("/requests/deleted")
+  public Result<?> deletedRequests(HttpServletRequest r) {
+    return Result.success(workflow.deletedDemands(user(r)));
+  }
   /** 导出当前筛选条件下的需求，权限与列表一致。 */
   @GetMapping("/export/requests")
   public ResponseEntity<byte[]> exportRequests(
@@ -380,7 +385,9 @@ public class DemandController {
   /** 通过需求编号定位匿名查询，不向调用者暴露其他标识。 */
   private String lookupId(String no) {
     Map<String, Object> row =
-        store.one("SELECT id FROM rm_demand WHERE request_no=? AND anonymous=TRUE", no);
+        store.one(
+            "SELECT id FROM rm_demand WHERE request_no=? AND anonymous=TRUE AND deleted_at IS NULL",
+            no);
     if (row == null) throw new BaseException("需求不存在或无权访问", 403);
     return row.get("id").toString();
   }
@@ -439,11 +446,23 @@ public class DemandController {
     workflow.outcome(id, body, user(r));
     return Result.success();
   }
-  /** 单据管理员或全局管理员删除需求，原答卷保留。 */
+  /** 单据管理员或全局管理员删除需求（移入回收站），原答卷保留。 */
   @PostMapping("/requests/{id}/delete")
   public Result<?> deleteDemand(
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
     workflow.deleteDemand(id, number(body.get("revision")), user(r));
+    return Result.success();
+  }
+  /** 从回收站恢复需求；仅所属收集单的单据管理员或全局管理员可操作。 */
+  @PostMapping("/requests/{id}/restore")
+  public Result<?> restoreDemand(@PathVariable String id, HttpServletRequest r) {
+    workflow.restoreDemand(id, user(r));
+    return Result.success();
+  }
+  /** 彻底删除回收站中的需求，仅全局管理员可操作，原答卷保留。 */
+  @PostMapping("/requests/{id}/purge")
+  public Result<?> purgeDemand(@PathVariable String id, HttpServletRequest r) {
+    workflow.purgeDemand(id, user(r));
     return Result.success();
   }
   /** 追加正式回复、内部备注或草稿。 */
