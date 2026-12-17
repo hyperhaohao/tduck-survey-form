@@ -1,6 +1,6 @@
 # 237 瑞玛问卷新环境部署说明
 
-**237（`ai-server`）当前部署 2026-12-15 需求闭环合并版本（查看权限、完整工单与简要公示、经办历史与时限、必填统计与提醒、主管默认查看、显示列命名等）：JAR `0b165299…`、镜像 `sha256:be34dbc7…`；静态为 2026-12-15 待我处理未读定位与处理状态卡精修版，162 个文件、`index.html` `1997de97…`。** 内网入口 `http://192.168.1.237:18000`；外网 `http://wanghao.yun:93`（路由器公网端口 93 已映射并验证）。
+**237（`ai-server`）当前部署 2026-12-17 回收站独立页面版本（含回收站独立成页并按需求台账样式展示、收集单管理员展示与时间线下一环节、单条需求删除可恢复回收站、恢复单据管理员删除权限与回收站页签、主管本人提交自动跳过主管部门审批层级、待我处理未读定位与处理状态卡精修）：JAR `8dd4c9a2…`、镜像 `sha256:36892edd…`；静态 164 个文件、`index.html` `a6729900…`（web 包 `019bae8a…`）。** 内网入口 `http://192.168.1.237:18000`；外网 `http://jnrmdq.cn:93`（2026-12-15 起由 `wanghao.yun:93` 切换；路由器公网端口 93 已映射并验证）。237 已正式切换为生产环境。
 
 ## 目录
 
@@ -34,7 +34,7 @@
 
 ### 2.1 增量迁移清单
 
-按部署顺序执行；237 已 applied 至第 24 项（2026-12-15）。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
+按部署顺序执行；237 已 applied 至第 25 项（2026-12-17）。`migration-20261119-dept-field.sql` 已被 `demand-delete-dept-sort` 取代，新环境不执行。
 
 | 顺序 | 文件 | 用途 |
 |---|---|---|
@@ -62,7 +62,9 @@
 | 22 | `ruima-demand-migration-20261211-handler-deadline.sql` | 经办人处理时限、催办、延期与到期索引 |
 | 23 | `ruima-demand-migration-20261211-handler-history.sql` | 经办历史表与当前经办人回填 |
 | 24 | `ruima-demand-migration-20261213-assign-push.sql` | 分派事件钉钉工作通知默认开启 |
+| 25 | `ruima-demand-migration-20261216-demand-recycle.sql` | 单条需求可恢复回收站（deleted_by/deleted_at 与删除时间索引） |
 
+- 2026-12-17 单条需求回收站迁移：执行前先备份数据库并停止 app 容器；迁移仅新增可空列 `deleted_by`、`deleted_at` 与索引 `idx_rm_demand_deleted`，回退旧 JAR 时保留迁移不影响兼容。
 - 2026-12-10 公示改为公开完整工单：部署时先执行第 20 项迁移，再更新后端与前端；Nginx 需在通用 `/demand-api` 正则之前插入 `location ~ ^/demand-api/requests/[^/]+/publication/brief$`（`proxy_buffering off`、`proxy_http_version 1.1`、`proxy_read_timeout 600s`），模板已同步 `deploy/237/nginx.conf`。本次尚未部署。
 
 ## 三、Casdoor
@@ -127,6 +129,8 @@
 - 2026-12-15 待我处理未读定位与处理状态卡精修（仅静态，服务器 UTC 记录 `2026-12-15 04:23`）：前端修复待我处理卡片未读包含已办结需求更新但进入后默认落空「待处理」的问题（`pending === 0 && unread > 0` 默认落「已处理」，已处理/全部页签显示所有未读标签，待处理保持仅只收集行显示），并将需求详情「处理状态」卡由 ≥1200px 三列等宽改为纵向「状态名 + 通栏内容」行（长说明通栏）。仅替换前端静态：162 个文件，`index.html` `414944ae…` → `1997de97ef4b536bdd0a4348718b557ec1765d1a2a7c05d930c6ae4d16c578dd`，web 包 `056ccd5a…`，先非入口资源、最后原子替换 `index.html`，逐个 SHA256 校验通过；后端 JAR `0b165299…`、应用镜像 `sha256:be34dbc7…`、数据库、迁移、Nginx 及 compose/Dockerfile/application-test.yml/runtime 配置哈希均不变，容器未重启。备份 `backups/unread-status-20261215-042257`，staging `staging/unread-status-20261215-042257`，报告 `reports/unread-status-20261215-042257.json`。验证：15 个页面 200，HTTP 返回 `/` 哈希与 `1997de97…` 一致，marker 资源 `js/chunk-442d583f.15ab3c90.js` 200，bundle 命中 `showRowUnread`/`initialViewTab`（`js/chunk-0dc5ec91.2383326c.js`）与 `detail-status-card`（`js/chunk-70b08190.823be938.js`）；维护账号只读冒烟 `scope=involved` 11、`view=pending` 11、`view=handled` 0、`scope=ledger` 20、`capabilities.formSort=true`、5 个已配置收集单 `column-config` 均含 `defaultLabel` 且 `title` 首列（`columnConfigSmoke.formsChecked=2`）、`required-members` 返回 200、未登录删除 401；部署前后业务计数一致（demands 20、forms 8、users 105、fm_forms 10、publications 5、messages 58、notices 600、acl 37），39 个容器快照一致。根因核实：收集单 `D5zmF3Hq` 非只收集，需求 `REQ-20261202-04D389F8`（经办人王浩 910004）已采纳/已完成，赵盛斌 910104 于 2026-12-12 17:48 CST 再更新结果使 `public_version` 5→6，经办人 `seen_version=5` 计为未读；打开详情后已读，无需数据修复。生产未写入合成数据；真实账号浏览器点击与真实中文输入法由本地 e2e 与 240 验证覆盖，本次未在 237 人工验证。代码已提交并推送（前端 `ad2ab53`，文档另行提交）。
 
 - 2026-12-15 主管本人提交自动跳过审批部署：后端 JAR `5987fb8f…`、应用镜像 `sha256:419c5f80…`，静态 162 个文件、`index.html` `bbadeb11…`（web 包 `25043650…`），仅 `ruima-survey-app-1` 重建，无迁移、Nginx/compose/secrets/Dockerfile/runtime 哈希不变；回退标签 `ruima/survey:pre-leader-skip-20261215-112935`，备份/报告 `leader-skip-20261215-112935`。15 个页面 200，HTTP 返回 `/` 哈希一致，新审批说明 marker `js/chunk-1fb589be.84bbf103.js` 200，维护账号只读 API 冒烟与既有业务计数前后一致。随后执行一次性更正脚本 `.tools/fix-leader-skip237.py`，将孙祯荣 4 条在途待审批需求（`REQ-20261214-759988F6`、`REQ-20261214-48896E00`、`REQ-20261214-2C9EE7FB`、`REQ-20261215-59D33CE0`）改为跳过审批：置 `approval_mode/status=NONE`、`approval_step=0`、`approval_leader_id/comment/at=NULL`，删除步骤与候选人各 4 条，置 4 条 `APPROVAL` 通知已读，补写 4 条跳过 `EVENT` 与 8 条 `NEW_DEMAND`（单据管理员 910062、910104）；`rm_demand_approval_step` 12→8、`rm_demand_approval_approver` 15→11、`rm_demand_message` 58→62、`rm_demand_notice` 600→608，其余业务表与 `rm_demand_push` 不变；详情 API 返回 `approvalStatus/approvalMode=NONE`、`approvalSteps=[]`。数据备份/报告 `leader-skip-fix-20261215-113902`；后端提交 `205e5d1`、前端提交 `903f00d` 均已推送。
+
+- 2026-12-17 回收站独立页面等版本部署（服务器 UTC 13:40–13:42）：将 2026-12-16 至 2026-12-17 已在 240 验证的改动发布到 237（恢复单据管理员删除权限与回收站页签、单条需求软删除回收站、收集单管理员展示与时间线下一环节、回收站独立页面及左侧入口）。执行第 25 项迁移（逐列/索引检查，全部 applied）：`rm_demand.deleted_by`、`rm_demand.deleted_at`、`idx_rm_demand_deleted`；迁移后软删除需求 0 条。JAR `5987fb8f…` → `8dd4c9a2…`，应用镜像 `sha256:419c5f80…` → `sha256:36892edd…`，旧镜像保留 `ruima/survey:pre-recycle-page-20261217-134024`；静态 164 个文件、`index.html` `bbadeb11…` → `a6729900…`（web 包 `019bae8a…`），先非入口资源、最后原子替换 `index.html`，逐文件 SHA256 校验通过。备份 `backups/recycle-page-20261217-134024`（旧 JAR、旧镜像 ID、旧静态包、全库 dump，0700/0600），staging `staging/recycle-page-20261217-134024`，报告 `reports/recycle-page-20261217-134024.json`。验证：app healthy，运行时 JAR 哈希一致；16 个页面 200（含 `/demand/recycle`），外网 `/` 与 `/demand/recycle` 200 且 `/` 哈希与 `a6729900…` 一致，marker 资源 `js/chunk-5c7f7749.1e69d9c8.js` 200；维护账号只读冒烟 `involved` 16、`view=pending` 16、`scope=ledger` 19、`admin/forms` 5、`publications` 5、`admin/forms/deleted` 5、旧 `/requests/deleted` 0；`requests/deleted/summary` 0 个收集单/0 条，`requests/deleted/page`（`KhF3G7y8`）total 0、rows 0；`forms` 4 个、`admin/forms` 5 个及 `KhF3G7y8` 元数据均返回 `managerNames` 列表且存在非空名单；最新需求 `nextStep=ASSIGN`（待单据管理员分派经办人），公开 SSE 与未登录删除均返回业务 401。部署前后 20 张业务表计数一致（demands 19、forms 8、users 105、fm_forms 10、fm_form_data 41、publications 5、messages 62、notices 606、ACL 37 等），仅 `ruima-survey-app-1` 重建，Nginx、compose、Dockerfile、application-test.yml、runtime/dingtalk.json 哈希及其他容器均不变；未写入任何业务数据；240 未更新。
 
 ## 五、外网映射与验证
 
