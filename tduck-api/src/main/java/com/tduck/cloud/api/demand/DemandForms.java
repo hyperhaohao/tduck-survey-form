@@ -65,6 +65,7 @@ public class DemandForms {
                         ? !(flag(row.get("allowAnonymous"))
                             && "LOGIN".equals(row.get("visibility")))
                         : !access.visible(row, userId))));
+    attachManagerNames(rows);
     DemandGrants grants = access.effectiveGrants(userId);
     boolean globalAdmin = access.globalAdmin(userId);
     for (Map<String, Object> row : rows) {
@@ -116,6 +117,7 @@ public class DemandForms {
       gate.put("roundDay", form.get("roundDay"));
       gate.put("roundEndTime", form.get("roundEndTime"));
       gate.put("roundDeadline", rounds.roundDeadline(form));
+      if (!deleted) gate.put("managerNames", managerNames(key));
       return gate;
     }
     if (deleted) {
@@ -130,6 +132,7 @@ public class DemandForms {
     Map<String, Object> result = new LinkedHashMap<>(form);
     result.put("managed", true);
     result.put("roundDeadline", rounds.roundDeadline(form));
+    result.put("managerNames", managerNames(key));
     Map<String, Object> state = required.employeeState(key, userId, form);
     result.put("requiredOfMe", state.get("required"));
     result.put("requiredSubmitted", state.get("submitted"));
@@ -626,6 +629,81 @@ public class DemandForms {
           "INSERT INTO rm_demand_acl(form_key,user_id,can_fill,can_handle,can_manage) VALUES(?,?,FALSE,FALSE,TRUE)",
           key,
           creator);
+  }
+  private static String str(Object value) {
+    return value == null ? "" : value.toString();
+  }
+  /**
+   * 单据管理员姓名：仅显式 can_manage 在职人员与在职创建人，创建人优先。
+   * 不展开部门授权，不包含全局管理员，不返回用户 ID。
+   */
+  private List<String> managerNames(String key) {
+    return managerNames(Collections.singletonList(key))
+        .getOrDefault(key, Collections.emptyList());
+  }
+
+  /** 为列表行批量补充单据管理员姓名，避免逐单查询。 */
+  private void attachManagerNames(List<Map<String, Object>> rows) {
+    if (rows == null || rows.isEmpty()) return;
+    List<String> keys = new ArrayList<>();
+    for (Map<String, Object> row : rows) keys.add(String.valueOf(row.get("formKey")));
+    Map<String, List<String>> names = managerNames(keys);
+    for (Map<String, Object> row : rows)
+      row.put(
+          "managerNames",
+          names.getOrDefault(String.valueOf(row.get("formKey")), new ArrayList<>()));
+  }
+
+  private Map<String, List<String>> managerNames(Collection<String> keys) {
+    Map<String, List<String>> result = new LinkedHashMap<>();
+    if (keys == null || keys.isEmpty()) return result;
+    List<String> unique = new ArrayList<>(new LinkedHashSet<>(keys));
+    String placeholders = String.join(",", Collections.nCopies(unique.size(), "?"));
+    Object[] args = unique.toArray();
+    Map<String, LinkedHashMap<Long, String>> managers = new LinkedHashMap<>();
+    for (Map<String, Object> row :
+        store.rows(
+            "SELECT a.form_key,a.user_id,u.name FROM rm_demand_acl a "
+                + "JOIN ac_user u ON u.id=a.user_id AND u.deleted=FALSE "
+                + "WHERE a.can_manage=TRUE AND a.form_key IN ("
+                + placeholders
+                + ") ORDER BY a.form_key,u.name,a.user_id",
+            args)) {
+      Map<Long, String> users =
+          managers.computeIfAbsent(str(row.get("formKey")), k -> new LinkedHashMap<>());
+      users.put(number(row.get("userId")), str(row.get("name")));
+    }
+    Map<String, Long> creators = new LinkedHashMap<>();
+    Map<String, String> creatorNames = new LinkedHashMap<>();
+    for (Map<String, Object> row :
+        store.rows(
+            "SELECT f.form_key,f.user_id,u.name FROM fm_user_form f "
+                + "JOIN ac_user u ON u.id=f.user_id AND u.deleted=FALSE "
+                + "WHERE f.is_deleted=FALSE AND f.form_key IN ("
+                + placeholders
+                + ")",
+            args)) {
+      Long userId = number(row.get("userId"));
+      if (userId == null) continue;
+      String formKey = str(row.get("formKey"));
+      creators.put(formKey, userId);
+      creatorNames.put(formKey, str(row.get("name")));
+    }
+    for (String key : unique) {
+      LinkedHashMap<Long, String> found = managers.get(key);
+      if (found == null) found = new LinkedHashMap<>();
+      Set<String> names = new LinkedHashSet<>();
+      Long creator = creators.get(key);
+      if (creator != null) {
+        String name = creatorNames.get(key);
+        found.remove(creator);
+        if (name != null && !name.trim().isEmpty()) names.add(name);
+      }
+      for (String name : found.values())
+        if (name != null && !name.trim().isEmpty()) names.add(name);
+      result.put(key, new ArrayList<>(names));
+    }
+    return result;
   }
   /** 查看具名权限。 */
   public List<Map<String, Object>> members(String key, Long userId) {

@@ -722,6 +722,7 @@ public class DemandWorkflow {
     boolean staff = global || grants.canHandle(formKey) || grants.canManage(formKey);
     boolean manage = global || grants.canManage(formKey);
     Long submitterId = number(d.get("submitterId"));
+    Long handlerId = number(d.get("handlerId"));
     boolean anonymous = flag(d.get("anonymous"));
     Map<String, Object> raw =
         store.one("SELECT original_data FROM fm_user_form_data WHERE id=?", d.get("dataId"));
@@ -796,7 +797,7 @@ public class DemandWorkflow {
                     && grants.canHandle(formKey))));
     d.put("canAssign", manage && !collectOnly && !approvalBlocked);
     d.put("canPublish", manage && !collectOnly);
-    Long handlerId = number(d.get("handlerId"));
+    String handlerName = staff && handlerId != null ? access.name(handlerId) : null;
     boolean decisionPending = "PENDING".equals(String.valueOf(d.get("decision")));
     if (staff) {
       d.put("dueStatus", dueStatusOf(d, collectOnly));
@@ -882,7 +883,139 @@ public class DemandWorkflow {
       publication.put("deleted", deleted);
     }
     d.put("publication", publication);
+    d.put("nextStep", nextStep(d, collectOnly, staff, handlerId, handlerName));
     return d;
+  }
+  /** 时间线末尾的下一环节提示；处理人员可见姓名与内部待办，填报者/匿名查询只返回脱敏文案。 */
+  private Map<String, Object> nextStep(
+      Map<String, Object> d, boolean collectOnly, boolean staff, Long handlerId, String handlerName) {
+    String approvalStatus = str(d.get("approvalStatus"));
+    if (DemandApproval.PENDING.equals(approvalStatus)) {
+      String mode = str(d.get("approvalMode"));
+      String label;
+      String detail;
+      if (DemandApproval.HIERARCHY.equals(mode)) {
+        long step = number(d.get("approvalStep"));
+        if (step <= 0) step = 1;
+        Object rawSteps = d.get("approvalSteps");
+        List<?> steps = rawSteps instanceof List ? (List<?>) rawSteps : Collections.emptyList();
+        long total = steps.isEmpty() ? step : steps.size();
+        String dept = null;
+        for (Object item : steps) {
+          if (!(item instanceof Map)) continue;
+          Map<?, ?> map = (Map<?, ?>) item;
+          if (number(map.get("stepNo")) == step) {
+            dept = str(map.get("deptName"));
+            break;
+          }
+        }
+        label = "待第" + step + "/" + total + "级主管审批";
+        detail = joinStep(dept, str(d.get("approvalLeaderName")));
+      } else {
+        label = "待部门主管审批";
+        detail = emptyText(str(d.get("approvalLeaderName")));
+      }
+      return step("APPROVAL", label, detail, "warning", false);
+    }
+    if (DemandApproval.REJECTED.equals(approvalStatus))
+      return step("APPROVAL_REJECTED", "部门主管已驳回，流程结束", null, "danger", true);
+    if (collectOnly)
+      return step("COLLECT_ONLY", "仅收集信息，无需后续处理", null, "muted", true);
+    if (staff && "PENDING".equals(str(d.get("extensionStatus"))))
+      return step(
+          "EXTENSION",
+          "待单据管理员审批延期",
+          nextStepHandler(handlerName),
+          "warning",
+          false);
+    if (flag(d.get("followupPending")))
+      return step(
+          "FOLLOWUP",
+          staff ? "待回复填报者追问" : "等待回复追问",
+          null,
+          "warning",
+          false);
+    String decision = str(d.get("decision"));
+    String progress = str(d.get("progress"));
+    if ("REJECTED".equals(decision))
+      return step("REJECTED", "不采纳，流程结束", null, "muted", true);
+    if ("ACCEPTED".equals(decision) && "COMPLETED".equals(progress)) {
+      if (staff
+          && !publicationResolved(
+              str(d.get("id")), flag(d.get("publicationSkipped"))))
+        return step("PUBLISH", "待发布公示或选择不公示", null, "warning", false);
+      return step("COMPLETED", "已完成，流程结束", null, "success", true);
+    }
+    if ("ACCEPTED".equals(decision)) {
+      String progressLabel = "IN_PROGRESS".equals(progress) ? "实施中" : "待实施";
+      return step(
+          "IMPLEMENT",
+          staff ? "待经办人推进实施" : "等待实施进展更新",
+          staff ? joinStep(nextStepHandler(handlerName), progressLabel) : null,
+          "info",
+          false);
+    }
+    if ("DEFERRED".equals(decision))
+      return step(
+          "DEFERRED",
+          staff ? "已暂缓，待经办人后续跟进" : "已暂缓，等待后续处理",
+          staff ? nextStepHandler(handlerName) : null,
+          "info",
+          false);
+    if (handlerId == null)
+      return step(
+          "ASSIGN",
+          staff ? "待单据管理员分派经办人" : "等待单据管理员处理",
+          null,
+          "info",
+          false);
+    return step(
+        "HANDLE",
+        staff ? "待经办人处理" : "等待经办人处理",
+        staff ? nextStepHandler(handlerName) : null,
+        "info",
+        false);
+  }
+
+  private Map<String, Object> step(
+      String key, String label, String detail, String tone, boolean terminal) {
+    Map<String, Object> item = new LinkedHashMap<>();
+    item.put("key", key);
+    item.put("label", label);
+    item.put("detail", detail);
+    item.put("tone", tone);
+    item.put("terminal", terminal);
+    return item;
+  }
+
+  private static String nextStepHandler(String handlerName) {
+    String name = emptyText(handlerName);
+    return name == null ? null : "经办人：" + name;
+  }
+
+  private static String joinStep(String... parts) {
+    StringBuilder text = new StringBuilder();
+    for (String part : parts) {
+      if (part == null || part.trim().isEmpty()) continue;
+      if (text.length() > 0) text.append(" · ");
+      text.append(part);
+    }
+    return text.length() == 0 ? null : text.toString();
+  }
+
+  private static String emptyText(String value) {
+    return value == null || value.trim().isEmpty() ? null : value.trim();
+  }
+
+  /** 处理人员视角的公示待办：已跳过、已归档、已发布均视为已处理；撤回、删除或无记录仍待发布/跳过。 */
+  private boolean publicationResolved(String demandId, boolean skipped) {
+    if (skipped) return true;
+    Map<String, Object> pub =
+        store.one(
+            "SELECT published,archived_at,deleted_at FROM rm_demand_publication WHERE demand_id=?",
+            demandId);
+    if (pub == null || pub.get("deletedAt") != null) return false;
+    return flag(pub.get("published")) || pub.get("archivedAt") != null;
   }
   /** 单据管理员或全局管理员把需求移入回收站；保留公示、消息、审批、已读、经办历史，原答卷保留。 */
   @Transactional

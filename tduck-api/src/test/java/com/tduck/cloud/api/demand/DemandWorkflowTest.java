@@ -4622,6 +4622,250 @@ class DemandWorkflowTest {
     assertEquals(2, options.size());
   }
 
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> stepOf(String id, Long userId, String code) {
+    Map<String, Object> detail =
+        code == null ? workflow.detail(id, userId, null) : workflow.detail(id, null, code);
+    Map<String, Object> step = (Map<String, Object>) detail.get("nextStep");
+    assertNotNull(step);
+    return step;
+  }
+
+  private void assertStep(
+      Map<String, Object> step,
+      String key,
+      String label,
+      String detail,
+      String tone,
+      boolean terminal) {
+    assertEquals(key, step.get("key"));
+    assertEquals(label, step.get("label"));
+    assertEquals(detail, step.get("detail"));
+    assertEquals(tone, step.get("tone"));
+    assertEquals(terminal, step.get("terminal"));
+  }
+
+  @Test
+  void formManagerNamesListCreatorAndExplicitActiveManagersOnly() {
+    jdbc.update(
+        "INSERT INTO ac_user(id,name,deleted) VALUES(51,'A管理员',FALSE),(52,'B管理员',FALSE),(53,'离职管理员',TRUE)");
+    jdbc.update(
+        "INSERT INTO rm_demand_acl(form_key,user_id,can_manage) VALUES('A',51,TRUE),('A',52,TRUE),('A',53,TRUE)");
+    jdbc.update(
+        "INSERT INTO rm_demand_acl_dept(form_key,dept_key,can_manage) VALUES('A','D1',TRUE)");
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(20,'D1')");
+    properties.getAdminIds().add(60L);
+    List<String> expected = Arrays.asList("人员1", "A管理员", "B管理员", "人员50");
+    assertEquals(expected, forms.list(null, false).get(0).get("managerNames"));
+    assertEquals(expected, forms.list(50L, true).get(0).get("managerNames"));
+    assertEquals(expected, forms.info("A", 10L).get("managerNames"));
+    assertEquals(expected, forms.info("A", null).get("managerNames"));
+    // 停用创建人不再展示；已删除收集单的入口与填写元数据不返回名单。
+    jdbc.update("UPDATE ac_user SET deleted=TRUE WHERE id=1");
+    assertEquals(
+        Arrays.asList("A管理员", "B管理员", "人员50"),
+        forms.info("A", 10L).get("managerNames"));
+    forms.deleteCollection("A", 1L);
+    assertFalse(forms.info("A", null).containsKey("managerNames"));
+    assertFalse(forms.info("A", 10L).containsKey("managerNames"));
+  }
+
+  @Test
+  void nextStepFollowsHandlingStates() {
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusDays(2).withNano(0));
+    Timestamp next = Timestamp.valueOf(LocalDateTime.now().plusDays(5).withNano(0));
+    String id = create(3001, 10L, false);
+    assertStep(
+        stepOf(id, 50L, null), "ASSIGN", "待单据管理员分派经办人", null, "info", false);
+    assertStep(stepOf(id, 10L, null), "ASSIGN", "等待单据管理员处理", null, "info", false);
+    workflow.assign(id, 30L, due.toString(), revision(id), 1L);
+    assertStep(stepOf(id, 50L, null), "HANDLE", "待经办人处理", "经办人：人员30", "info", false);
+    assertStep(stepOf(id, 10L, null), "HANDLE", "等待经办人处理", null, "info", false);
+    workflow.applyExtension(id, next.toString(), "需要延期", 30L);
+    assertStep(
+        stepOf(id, 50L, null),
+        "EXTENSION",
+        "待单据管理员审批延期",
+        "经办人：人员30",
+        "warning",
+        false);
+    assertStep(stepOf(id, 10L, null), "HANDLE", "等待经办人处理", null, "info", false);
+    workflow.decideExtension(id, false, "不同意", revision(id), 50L);
+    workflow.followUp(id, "何时处理", 10L);
+    assertStep(
+        stepOf(id, 50L, null), "FOLLOWUP", "待回复填报者追问", null, "warning", false);
+    assertStep(stepOf(id, 10L, null), "FOLLOWUP", "等待回复追问", null, "warning", false);
+    workflow.reply(id, "REPLY", "正在处理", 30L);
+    outcome(id, "ACCEPTED", "PLANNED", "采纳", "");
+    assertStep(
+        stepOf(id, 50L, null),
+        "IMPLEMENT",
+        "待经办人推进实施",
+        "经办人：人员30 · 待实施",
+        "info",
+        false);
+    assertStep(
+        stepOf(id, 10L, null), "IMPLEMENT", "等待实施进展更新", null, "info", false);
+    outcome(id, "ACCEPTED", "IN_PROGRESS", "实施中", "");
+    assertStep(
+        stepOf(id, 50L, null),
+        "IMPLEMENT",
+        "待经办人推进实施",
+        "经办人：人员30 · 实施中",
+        "info",
+        false);
+    outcome(id, "ACCEPTED", "COMPLETED", "实施中", "完成");
+    assertStep(
+        stepOf(id, 50L, null),
+        "PUBLISH",
+        "待发布公示或选择不公示",
+        null,
+        "warning",
+        false);
+    assertStep(
+        stepOf(id, 10L, null), "COMPLETED", "已完成，流程结束", null, "success", true);
+    workflow.skipPublication(id, revision(id), 50L);
+    assertStep(
+        stepOf(id, 50L, null), "COMPLETED", "已完成，流程结束", null, "success", true);
+
+    String deferred = create(3002, 10L, false);
+    assignTo(deferred, 30);
+    outcome(deferred, "DEFERRED", "NONE", "暂缓", "");
+    assertStep(
+        stepOf(deferred, 50L, null),
+        "DEFERRED",
+        "已暂缓，待经办人后续跟进",
+        "经办人：人员30",
+        "info",
+        false);
+    assertStep(
+        stepOf(deferred, 10L, null),
+        "DEFERRED",
+        "已暂缓，等待后续处理",
+        null,
+        "info",
+        false);
+
+    String rejected = create(3003, 10L, false);
+    assignTo(rejected, 30);
+    outcome(rejected, "REJECTED", "NONE", "不采纳", "");
+    assertStep(
+        stepOf(rejected, 50L, null), "REJECTED", "不采纳，流程结束", null, "muted", true);
+    assertStep(
+        stepOf(rejected, 10L, null), "REJECTED", "不采纳，流程结束", null, "muted", true);
+
+    String published = create(3004, 10L, false);
+    assignTo(published, 30);
+    outcome(published, "ACCEPTED", "COMPLETED", "采纳", "完成");
+    workflow.publish(published, body("published", true, "version", 0), 50L);
+    assertStep(
+        stepOf(published, 50L, null), "COMPLETED", "已完成，流程结束", null, "success", true);
+
+    jdbc.update("UPDATE rm_demand_form SET collect_only=TRUE WHERE form_key='A'");
+    String collectOnly = create(3005, 10L, false);
+    assertStep(
+        stepOf(collectOnly, 50L, null),
+        "COLLECT_ONLY",
+        "仅收集信息，无需后续处理",
+        null,
+        "muted",
+        true);
+    assertStep(
+        stepOf(collectOnly, 10L, null),
+        "COLLECT_ONLY",
+        "仅收集信息，无需后续处理",
+        null,
+        "muted",
+        true);
+  }
+
+  @Test
+  void nextStepHidesInternalHandlingFromAnonymousQuery() {
+    String anonymous = create(3101, null, true);
+    String code = token();
+    jdbc.update("UPDATE rm_demand SET query_hash=? WHERE id=?", hash(code), anonymous);
+    assertStep(
+        stepOf(anonymous, null, code), "ASSIGN", "等待单据管理员处理", null, "info", false);
+    Timestamp due = Timestamp.valueOf(LocalDateTime.now().plusDays(2).withNano(0));
+    workflow.assign(anonymous, 30L, due.toString(), revision(anonymous), 1L);
+    assertStep(
+        stepOf(anonymous, null, code), "HANDLE", "等待经办人处理", null, "info", false);
+    Timestamp next = Timestamp.valueOf(LocalDateTime.now().plusDays(5).withNano(0));
+    workflow.applyExtension(anonymous, next.toString(), "需要延期", 30L);
+    assertStep(
+        stepOf(anonymous, null, code), "HANDLE", "等待经办人处理", null, "info", false);
+    assertStep(
+        stepOf(anonymous, 50L, null),
+        "EXTENSION",
+        "待单据管理员审批延期",
+        "经办人：人员30",
+        "warning",
+        false);
+  }
+
+  @Test
+  void nextStepFollowsApprovalModesAndRejectedState() {
+    setupLeader(10L, "D1", 20L);
+    configureApprovalMode("DIRECT");
+    String id = create(3201, 10L, false);
+    assertStep(
+        stepOf(id, 50L, null), "APPROVAL", "待部门主管审批", "人员20", "warning", false);
+    assertStep(
+        stepOf(id, 10L, null), "APPROVAL", "待部门主管审批", "人员20", "warning", false);
+    approval.decide(
+        id, body("decision", "APPROVE", "comment", "同意", "revision", revision(id)), 20L);
+    assertStep(
+        stepOf(id, 50L, null), "ASSIGN", "待单据管理员分派经办人", null, "info", false);
+    assertStep(stepOf(id, 10L, null), "ASSIGN", "等待单据管理员处理", null, "info", false);
+
+    String rejected = create(3202, 10L, false);
+    approval.decide(
+        rejected,
+        body("decision", "REJECT", "comment", "不采纳", "revision", revision(rejected)),
+        20L);
+    assertStep(
+        stepOf(rejected, 50L, null),
+        "APPROVAL_REJECTED",
+        "部门主管已驳回，流程结束",
+        null,
+        "danger",
+        true);
+    assertStep(
+        stepOf(rejected, 10L, null),
+        "APPROVAL_REJECTED",
+        "部门主管已驳回，流程结束",
+        null,
+        "danger",
+        true);
+
+    jdbc.update("DELETE FROM rm_demand_user_dept WHERE user_id=10");
+    setupLeader(10L, "D2", 30L);
+    jdbc.update("DELETE FROM rm_demand_dept_leader WHERE dept_key='D1'");
+    addLeader("D1", 20L, 0);
+    configureApprovalMode("HIERARCHY");
+    String hierarchy = create(3203, 10L, false);
+    assertStep(
+        stepOf(hierarchy, 50L, null),
+        "APPROVAL",
+        "待第1/2级主管审批",
+        "总部 / 技术部 / 研发组 · 人员30",
+        "warning",
+        false);
+    approval.decide(
+        hierarchy, body("decision", "APPROVE", "comment", "组内同意", "revision", revision(hierarchy)), 30L);
+    assertStep(
+        stepOf(hierarchy, 50L, null),
+        "APPROVAL",
+        "待第2/2级主管审批",
+        "总部 / 技术部 · 人员20",
+        "warning",
+        false);
+    approval.decide(
+        hierarchy, body("decision", "APPROVE", "comment", "部门同意", "revision", revision(hierarchy)), 20L);
+    assertStep(
+        stepOf(hierarchy, 50L, null), "ASSIGN", "待单据管理员分派经办人", null, "info", false);
+  }
+
   private void configureApproval(boolean required) {
     configureApprovalMode(required ? "DIRECT" : "NONE");
   }
