@@ -1160,8 +1160,9 @@ class DemandWorkflowTest {
     BaseException hidden =
         assertThrows(BaseException.class, () -> workflow.restoreDemand(dA, 50L));
     assertEquals(409, hidden.getCode());
+    // 回收站中的软删需求仍计入保留数量，与 purgeCollection 的阻止条件一致。
     assertEquals(
-        0L,
+        1L,
         number(
             forms.deletedForms(1L).stream()
                 .filter(row -> "A".equals(String.valueOf(row.get("formKey"))))
@@ -1174,6 +1175,246 @@ class DemandWorkflowTest {
     workflow.restoreDemand(dA, 50L);
     workflow.restoreDemand(dB, 40L);
     assertEquals(1, listScope(50L, "ledger").size());
+  }
+
+  @Test
+  void deletedDemandSummaryGroupsByManagedActiveCollection() {
+    jdbc.update(
+        "INSERT INTO fm_user_form(form_key,name,description,status,is_deleted,is_folder,user_id) VALUES('B','设备改善','测试',2,FALSE,FALSE,40)");
+    jdbc.update(
+        "INSERT INTO rm_demand_form(form_key,visibility,allow_anonymous,published) VALUES('B','LOGIN',TRUE,TRUE)");
+    jdbc.update(
+        "INSERT INTO rm_demand_acl(form_key,user_id,can_fill,can_handle,can_manage) VALUES('B',40,TRUE,FALSE,TRUE)");
+    String a1 = create(100, 10L, false);
+    String a2 = create(101, 10L, false);
+    String b1 = create("B", 102, 40L, false);
+    workflow.deleteDemand(a1, revision(a1), 50L);
+    workflow.deleteDemand(a2, revision(a2), 50L);
+    workflow.deleteDemand(b1, revision(b1), 40L);
+
+    List<Map<String, Object>> global = workflow.deletedDemandSummary(1L);
+    assertEquals(2, global.size());
+    Map<String, Object> rowA =
+        global.stream()
+            .filter(row -> "A".equals(String.valueOf(row.get("formKey"))))
+            .findFirst()
+            .orElseThrow(AssertionError::new);
+    Map<String, Object> rowB =
+        global.stream()
+            .filter(row -> "B".equals(String.valueOf(row.get("formKey"))))
+            .findFirst()
+            .orElseThrow(AssertionError::new);
+    assertEquals("需求征集", rowA.get("formName"));
+    assertEquals(2L, number(rowA.get("deletedCount")));
+    assertNotNull(rowA.get("lastDeletedAt"));
+    assertEquals("设备改善", rowB.get("formName"));
+    assertEquals(1L, number(rowB.get("deletedCount")));
+
+    List<Map<String, Object>> managerA = workflow.deletedDemandSummary(50L);
+    assertEquals(1, managerA.size());
+    assertEquals("A", managerA.get(0).get("formKey"));
+    assertEquals(2L, number(managerA.get(0).get("deletedCount")));
+    List<Map<String, Object>> managerB = workflow.deletedDemandSummary(40L);
+    assertEquals(1, managerB.size());
+    assertEquals("B", managerB.get(0).get("formKey"));
+    assertTrue(workflow.deletedDemandSummary(30L).isEmpty());
+    assertTrue(workflow.deletedDemandSummary(10L).isEmpty());
+
+    forms.deleteCollection("B", 40L);
+    assertEquals(1, workflow.deletedDemandSummary(1L).size());
+    assertTrue(workflow.deletedDemandSummary(40L).isEmpty());
+    BaseException hidden =
+        assertThrows(
+            BaseException.class,
+            () ->
+                workflow.deletedDemandPage(
+                    40L, "B", "", "", "", "", "", 1, 20));
+    assertEquals(409, hidden.getCode());
+    forms.restoreCollection("B", 40L);
+    assertEquals(2, workflow.deletedDemandSummary(1L).size());
+    assertEquals(1, workflow.deletedDemandSummary(40L).size());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void deletedDemandPageSupportsLedgerFieldsFiltersAndPaging() {
+    String accepted = create(200, 10L, false);
+    assignTo(accepted, 30);
+    outcome(accepted, "ACCEPTED", "IN_PROGRESS", "采纳说明", "");
+    String pending = create(201, 10L, false);
+    assignTo(pending, 30);
+    workflow.reply(pending, "REPLY", "正式回复", 30L);
+    String rejected = create(202, 10L, false);
+    assignTo(rejected, 30);
+    outcome(rejected, "REJECTED", "NONE", "不采纳", "");
+    String approvalRejected = create(203, 10L, false);
+    jdbc.update(
+        "UPDATE rm_demand SET approval_status='REJECTED',decision='PENDING' WHERE id=?",
+        approvalRejected);
+    workflow.deleteDemand(accepted, revision(accepted), 50L);
+    workflow.deleteDemand(pending, revision(pending), 1L);
+    workflow.deleteDemand(rejected, revision(rejected), 50L);
+    workflow.deleteDemand(approvalRejected, revision(approvalRejected), 50L);
+    jdbc.update(
+        "UPDATE rm_demand SET deleted_at=? WHERE id=?",
+        Timestamp.valueOf("2026-12-01 10:00:00"),
+        accepted);
+    jdbc.update(
+        "UPDATE rm_demand SET deleted_at=? WHERE id=?",
+        Timestamp.valueOf("2026-12-03 10:00:00"),
+        pending);
+    jdbc.update(
+        "UPDATE rm_demand SET deleted_at=? WHERE id=?",
+        Timestamp.valueOf("2026-12-02 10:00:00"),
+        rejected);
+    jdbc.update(
+        "UPDATE rm_demand SET deleted_at=? WHERE id=?",
+        Timestamp.valueOf("2026-12-04 10:00:00"),
+        approvalRejected);
+    String acceptedTitle =
+        String.valueOf(store.one("SELECT title FROM rm_demand WHERE id=?", accepted).get("title"));
+
+    Map<String, Object> all =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 1, 20);
+    assertEquals(4L, number(all.get("total")));
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) all.get("rows");
+    assertEquals(
+        Arrays.asList(approvalRejected, pending, rejected, accepted),
+        Arrays.asList(
+            String.valueOf(rows.get(0).get("id")),
+            String.valueOf(rows.get(1).get("id")),
+            String.valueOf(rows.get(2).get("id")),
+            String.valueOf(rows.get(3).get("id"))));
+    Map<String, Object> row =
+        rows.stream()
+            .filter(item -> accepted.equals(String.valueOf(item.get("id"))))
+            .findFirst()
+            .orElseThrow(AssertionError::new);
+    assertEquals("A", row.get("formKey"));
+    assertEquals("需求征集", row.get("formName"));
+    assertEquals(acceptedTitle, row.get("title"));
+    assertNotNull(row.get("requestNo"));
+    assertEquals("人员10", row.get("submitterName"));
+    assertEquals("人员30", row.get("handlerName"));
+    assertEquals("人员50", row.get("deletedByName"));
+    assertEquals("ACCEPTED", row.get("decision"));
+    assertEquals("IN_PROGRESS", row.get("progress"));
+    assertEquals(Boolean.FALSE, row.get("collectOnly"));
+    assertNotNull(row.get("createTime"));
+    assertNotNull(row.get("deletedAt"));
+    assertNull(row.get("replyTime"));
+    assertEquals("NONE", row.get("approvalStatus"));
+    Map<String, Object> pendingRow =
+        rows.stream()
+            .filter(item -> pending.equals(String.valueOf(item.get("id"))))
+            .findFirst()
+            .orElseThrow(AssertionError::new);
+    assertNotNull(pendingRow.get("replyTime"));
+    Map<String, Object> approvalRejectedRow =
+        rows.stream()
+            .filter(item -> approvalRejected.equals(String.valueOf(item.get("id"))))
+            .findFirst()
+            .orElseThrow(AssertionError::new);
+    assertEquals("REJECTED", approvalRejectedRow.get("approvalStatus"));
+    assertTrue(row.containsKey("departmentText"));
+    assertFalse(row.containsKey("department"));
+    assertFalse(row.containsKey("anonymous"));
+    assertEquals(Boolean.TRUE, row.get("canRestore"));
+    assertEquals(Boolean.FALSE, row.get("canPurge"));
+
+    Map<String, Object> global =
+        workflow.deletedDemandPage(1L, "A", "", "", "", "", "", 1, 20);
+    assertTrue(
+        ((List<Map<String, Object>>) global.get("rows"))
+            .stream().allMatch(item -> Boolean.TRUE.equals(item.get("canPurge"))));
+    assertEquals(
+        403,
+        assertThrows(
+                BaseException.class,
+                () -> workflow.deletedDemandPage(40L, "A", "", "", "", "", "", 1, 20))
+            .getCode());
+    assertEquals(
+        403,
+        assertThrows(
+                BaseException.class,
+                () -> workflow.deletedDemandPage(10L, "A", "", "", "", "", "", 1, 20))
+            .getCode());
+    assertEquals(
+        400,
+        assertThrows(
+                BaseException.class,
+                () -> workflow.deletedDemandPage(1L, "", "", "", "", "", "", 1, 20))
+            .getCode());
+    assertEquals(
+        404,
+        assertThrows(
+                BaseException.class,
+                () -> workflow.deletedDemandPage(1L, "NOPE", "", "", "", "", "", 1, 20))
+            .getCode());
+
+    assertEquals(
+        1L,
+        number(workflow.deletedDemandPage(50L, "A", acceptedTitle, "", "", "", "", 1, 20).get("total")));
+    assertEquals(
+        1L,
+        number(workflow.deletedDemandPage(50L, "A", "", "ACCEPTED", "", "", "", 1, 20).get("total")));
+    Map<String, Object> pendingOnly =
+        workflow.deletedDemandPage(50L, "A", "", "PENDING", "", "", "", 1, 20);
+    assertEquals(1L, number(pendingOnly.get("total")));
+    assertEquals(
+        pending, String.valueOf(((List<Map<String, Object>>) pendingOnly.get("rows")).get(0).get("id")));
+    Map<String, Object> approvalOnly =
+        workflow.deletedDemandPage(50L, "A", "", "APPROVAL_REJECTED", "", "", "", 1, 20);
+    assertEquals(1L, number(approvalOnly.get("total")));
+    assertEquals(
+        approvalRejected,
+        String.valueOf(((List<Map<String, Object>>) approvalOnly.get("rows")).get(0).get("id")));
+    assertEquals(
+        1L,
+        number(workflow.deletedDemandPage(50L, "A", "", "", "IN_PROGRESS", "", "", 1, 20).get("total")));
+    Map<String, Object> inRange =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "2026-12-02", "2026-12-03", 1, 20);
+    assertEquals(2L, number(inRange.get("total")));
+    assertEquals(
+        pending,
+        String.valueOf(((List<Map<String, Object>>) inRange.get("rows")).get(0).get("id")));
+    Map<String, Object> firstPage =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 1, 2);
+    assertEquals(4L, number(firstPage.get("total")));
+    assertEquals(2, ((List<Map<String, Object>>) firstPage.get("rows")).size());
+    Map<String, Object> secondPage =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 2, 2);
+    assertEquals(4L, number(secondPage.get("total")));
+    assertEquals(
+        accepted,
+        String.valueOf(
+            ((List<Map<String, Object>>) secondPage.get("rows")).get(1).get("id")));
+    Map<String, Object> clamped =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 0, 0);
+    assertEquals(4L, number(clamped.get("total")));
+    assertEquals(1, ((List<Map<String, Object>>) clamped.get("rows")).size());
+    Map<String, Object> maxSize =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 1, 1000);
+    assertEquals(4, ((List<Map<String, Object>>) maxSize.get("rows")).size());
+    Map<String, Object> hugePage =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 107374184, 20);
+    assertEquals(4L, number(hugePage.get("total")));
+    assertTrue(((List<Map<String, Object>>) hugePage.get("rows")).isEmpty());
+    assertEquals(
+        401,
+        assertThrows(
+                BaseException.class,
+                () -> workflow.deletedDemandPage(null, "A", "", "", "", "", "", 1, 20))
+            .getCode());
+    assertEquals(
+        401,
+        assertThrows(BaseException.class, () -> workflow.deletedDemandSummary(null)).getCode());
+    jdbc.update("UPDATE rm_demand_form SET collect_only=TRUE WHERE form_key='A'");
+    Map<String, Object> collectOnly =
+        workflow.deletedDemandPage(50L, "A", "", "", "", "", "", 1, 20);
+    assertTrue(
+        ((List<Map<String, Object>>) collectOnly.get("rows"))
+            .stream().allMatch(item -> Boolean.TRUE.equals(item.get("collectOnly"))));
   }
 
   @Test
@@ -3302,6 +3543,85 @@ class DemandWorkflowTest {
         .andExpect(
             org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data[0].canPurge")
                 .value(true));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted/summary")
+                .header("token", "qa50"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.length()")
+                .value(1))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data[0].formKey")
+                .value("A"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data[0].deletedCount")
+                .value(1));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted/summary")
+                .header("token", "qa30"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.length()")
+                .value(0));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted/page")
+                .param("formKey", "A")
+                .header("token", "qa50"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.total")
+                .value(1))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.rows[0].id")
+                .value(deletedId))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.rows[0].handlerName")
+                .value("人员30"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.rows[0].canPurge")
+                .value(false));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted/page")
+                .param("formKey", "A")
+                .header("token", "qa30"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(403));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted/page")
+                .param("formKey", "A")
+                .header("token", "qa1"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(200))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.data.rows[0].canPurge")
+                .value(true));
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
+                    "/demand-api/requests/deleted/page")
+                .header("token", "qa1"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code")
+                .value(400));
     mvc.perform(
             org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(
                     "/demand-api/requests/" + deletedId)

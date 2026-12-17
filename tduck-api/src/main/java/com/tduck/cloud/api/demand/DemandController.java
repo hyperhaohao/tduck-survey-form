@@ -315,6 +315,35 @@ public class DemandController {
   public Result<?> deletedRequests(HttpServletRequest r) {
     return Result.success(workflow.deletedDemands(user(r)));
   }
+  /** 回收站：已删除需求按收集单汇总。 */
+  @GetMapping("/requests/deleted/summary")
+  public Result<?> deletedRequestSummary(HttpServletRequest r) {
+    return Result.success(workflow.deletedDemandSummary(user(r)));
+  }
+  /** 回收站：指定收集单下已删除需求分页明细。 */
+  @GetMapping("/requests/deleted/page")
+  public Result<?> deletedRequestPage(
+      @RequestParam(defaultValue = "") String formKey,
+      @RequestParam(defaultValue = "") String keyword,
+      @RequestParam(defaultValue = "") String decision,
+      @RequestParam(defaultValue = "") String progress,
+      @RequestParam(defaultValue = "") String deletedStart,
+      @RequestParam(defaultValue = "") String deletedEnd,
+      @RequestParam(defaultValue = "1") int page,
+      @RequestParam(defaultValue = "20") int size,
+      HttpServletRequest r) {
+    return Result.success(
+        workflow.deletedDemandPage(
+            user(r),
+            formKey,
+            keyword,
+            decision,
+            progress,
+            deletedStart,
+            deletedEnd,
+            page,
+            size));
+  }
   /** 导出当前筛选条件下的需求，权限与列表一致。 */
   @GetMapping("/export/requests")
   public ResponseEntity<byte[]> exportRequests(

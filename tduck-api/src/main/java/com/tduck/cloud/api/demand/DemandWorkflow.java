@@ -1061,6 +1061,111 @@ public class DemandWorkflow {
     }
     return rows;
   }
+  /** 需求回收站按收集单汇总：仅统计未删除收集单下的已删除需求，权限与其他用户范围一致。 */
+  public List<Map<String, Object>> deletedDemandSummary(Long userId) {
+    access.requireEnabled();
+    if (userId == null) throw new BaseException("请先登录", 401);
+    boolean global = access.globalAdmin(userId);
+    List<Map<String, Object>> rows =
+        store.rows(
+            "SELECT d.form_key,f.name AS form_name,COUNT(*) AS deleted_count,MAX(d.deleted_at) AS last_deleted_at"
+                + " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key AND f.is_deleted=FALSE"
+                + " WHERE d.deleted_at IS NOT NULL GROUP BY d.form_key,f.name"
+                + " ORDER BY last_deleted_at DESC,d.form_key");
+    if (!global)
+      rows.removeIf(row -> !access.manage(String.valueOf(row.get("formKey")), userId));
+    return rows;
+  }
+  /** 需求回收站明细：按收集单分页查询已删除需求，支持台账同口径筛选。 */
+  public Map<String, Object> deletedDemandPage(
+      Long userId,
+      String formKey,
+      String keyword,
+      String decision,
+      String progress,
+      String deletedStart,
+      String deletedEnd,
+      int page,
+      int size) {
+    access.requireEnabled();
+    if (userId == null) throw new BaseException("请先登录", 401);
+    String key = formKey == null ? "" : formKey.trim();
+    if (key.isEmpty()) throw new BaseException("请选择收集单", 400);
+    access.requireManage(key, userId);
+    Map<String, Object> form = store.one("SELECT is_deleted FROM fm_user_form WHERE form_key=?", key);
+    if (form == null) throw new BaseException("收集单不存在", 404);
+    if (flag(form.get("isDeleted")))
+      throw new BaseException("所属收集单已删除，请先恢复收集单", 409);
+    boolean global = access.globalAdmin(userId);
+    List<Object> args = new ArrayList<>();
+    StringBuilder where =
+        new StringBuilder(" WHERE f.is_deleted=FALSE AND d.deleted_at IS NOT NULL AND d.form_key=?");
+    args.add(key);
+    if (keyword != null && !keyword.trim().isEmpty()) {
+      where.append(" AND (d.title LIKE ? OR d.request_no LIKE ?)");
+      String like = "%" + keyword.trim() + "%";
+      args.add(like);
+      args.add(like);
+    }
+    if (decision != null && !decision.isEmpty()) {
+      if ("APPROVAL_REJECTED".equals(decision)) {
+        where.append(" AND d.approval_status='REJECTED'");
+      } else {
+        where.append(" AND d.decision=?");
+        args.add(decision);
+        // 审批驳回的需求显示“已驳回”，不再计入待评估筛选。
+        if ("PENDING".equals(decision)) where.append(" AND d.approval_status<>'REJECTED'");
+      }
+    }
+    if (progress != null && !progress.isEmpty()) {
+      where.append(" AND d.progress=?");
+      args.add(progress);
+    }
+    if (deletedStart != null && !deletedStart.isEmpty()) {
+      where.append(" AND d.deleted_at>=?");
+      args.add(deletedStart + " 00:00:00");
+    }
+    if (deletedEnd != null && !deletedEnd.isEmpty()) {
+      where.append(" AND d.deleted_at<=?");
+      args.add(deletedEnd + " 23:59:59");
+    }
+    String from =
+        " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key"
+            + " LEFT JOIN rm_demand_form c ON c.form_key=d.form_key"
+            + " LEFT JOIN ac_user h ON h.id=d.handler_id"
+            + " LEFT JOIN ac_user u ON u.id=d.deleted_by";
+    long total = store.count("SELECT COUNT(*)" + from + where, args.toArray());
+    int limit = Math.min(100, Math.max(1, size));
+    int current = Math.max(1, page);
+    long offset = (long) (current - 1) * limit;
+    List<Object> rowArgs = new ArrayList<>(args);
+    rowArgs.add(limit);
+    rowArgs.add(offset);
+    List<Map<String, Object>> rows =
+        store.rows(
+            "SELECT d.id,d.form_key,d.request_no,d.title,d.submitter_name,d.department,d.anonymous,d.handler_id,h.name AS handler_name,d.decision,d.progress,d.approval_status,d.create_time,d.update_time,d.deleted_at,d.deleted_by,u.name AS deleted_by_name,f.name AS form_name,c.collect_only,"
+                + "(SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') AS reply_time"
+                + from
+                + where
+                + " ORDER BY d.deleted_at DESC,d.id DESC LIMIT ? OFFSET ?",
+            rowArgs.toArray());
+    for (Map<String, Object> row : rows) {
+      List<String> department =
+          formFields.resolve(row.get("department"), null, flag(row.get("anonymous")));
+      row.put(
+          "departmentText",
+          department == null || department.isEmpty() ? "" : String.join("、", department));
+      row.remove("department");
+      row.remove("anonymous");
+      row.put("collectOnly", flag(row.get("collectOnly")));
+      row.put("canRestore", true);
+      row.put("canPurge", global);
+    }
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("rows", rows);
+    result.put("total", total);
+    return result;
+  }
   /** 从回收站恢复需求：需所属收集单未删除且当前用户可管理该收集单。 */
   @Transactional
   public void restoreDemand(String id, Long userId) {

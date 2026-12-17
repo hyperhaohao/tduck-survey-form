@@ -518,7 +518,7 @@ public class DemandForms {
     List<Map<String, Object>> rows =
         store.rows(
             "SELECT f.form_key,f.name,f.description,c.summary,c.deleted_at,c.deleted_by,u.name AS deleted_by_name,"
-                + "(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key AND d.deleted_at IS NULL) AS demand_count,"
+                + "(SELECT COUNT(*) FROM rm_demand d WHERE d.form_key=f.form_key) AS demand_count,"
                 + "(SELECT COUNT(*) FROM fm_user_form_data x WHERE x.form_key=f.form_key) AS data_count "
                 + "FROM fm_user_form f LEFT JOIN rm_demand_form c ON c.form_key=f.form_key "
                 + "LEFT JOIN ac_user u ON u.id=c.deleted_by "
