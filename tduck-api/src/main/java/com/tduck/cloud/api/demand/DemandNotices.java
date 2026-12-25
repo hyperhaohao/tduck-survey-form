@@ -35,6 +35,7 @@ public class DemandNotices {
   public static final String HANDLER_DUE = "HANDLER_DUE";
   public static final String HANDLER_OVERDUE = "HANDLER_OVERDUE";
   public static final String HANDLER_URGE = "HANDLER_URGE";
+  public static final String SUBMITTER_URGE = "SUBMITTER_URGE";
   public static final String EXTENSION = "EXTENSION";
   public static final String EXTENSION_RESULT = "EXTENSION_RESULT";
 
@@ -686,6 +687,60 @@ public class DemandNotices {
       return true;
     } catch (Exception error) {
       log.warn("催办消息失败：{}", demand.get("id"), error);
+      return false;
+    }
+  }
+
+  /** 提交人催办尚未进入经办处理的需求：通知该收集单的单据管理员（在职且排除操作人）。 */
+  public Set<Long> urgeManagerRecipients(String formKey, Long operator) {
+    Set<Long> recipients = managers(formKey);
+    if (operator != null) recipients.remove(operator);
+    return recipients;
+  }
+
+  /**
+   * 提交人催办待分派/审批中/经办人不可用的需求；站内消息使用提交人催办类型，钉钉事件沿用经办催办配置与链接。
+   */
+  @Transactional
+  public boolean urgeManagers(Map<String, Object> demand, Long operator, String message) {
+    try {
+      String formKey = str(demand.get("formKey"));
+      String demandId = str(demand.get("id"));
+      if (formKey.isEmpty() || demandId.isEmpty()) return false;
+      Set<Long> recipients = urgeManagerRecipients(formKey, operator);
+      if (recipients.isEmpty()) return false;
+      String state;
+      if (DemandApproval.PENDING.equals(str(demand.get("approvalStatus"))))
+        state = "该需求正在等待主管审批，请关注处理进度";
+      else if (number(demand.get("handlerId")) == null)
+        state = "该需求尚未分派经办人，请尽快分派";
+      else state = "当前经办人暂不可用，请重新分派";
+      String actor = operator == null ? "提交人" : access.name(operator);
+      String content = actor + "催办：「" + str(demand.get("title")) + "」" + state + "。";
+      if (message != null && !message.trim().isEmpty())
+        content = content + " 附言：" + clip(message.trim(), 500);
+      content = clip(content, 1000);
+      boolean sent = false;
+      for (Long userId : recipients) {
+        if (userId == null) continue;
+        if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", userId) == 0)
+          continue;
+        insert(
+            userId,
+            SUBMITTER_URGE,
+            HANDLER_URGE,
+            formKey,
+            demandId,
+            null,
+            null,
+            null,
+            "需求待处理催办",
+            content);
+        sent = true;
+      }
+      return sent;
+    } catch (Exception error) {
+      log.warn("催办单据管理员消息失败：{}", demand.get("id"), error);
       return false;
     }
   }

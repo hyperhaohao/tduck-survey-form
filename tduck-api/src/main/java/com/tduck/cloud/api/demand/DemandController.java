@@ -438,7 +438,7 @@ public class DemandController {
         user(r));
     return Result.success();
   }
-  /** 单据管理员催办经办人。 */
+  /** 提交人或单据管理员催办；每条需求每天只允许催办一次。 */
   @PostMapping("/requests/{id}/urge")
   public Result<?> urge(
       @PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {

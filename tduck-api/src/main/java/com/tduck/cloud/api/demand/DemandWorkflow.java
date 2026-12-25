@@ -7,6 +7,7 @@ import com.tduck.cloud.form.service.UserFormItemService;
 import com.tduck.cloud.form.vo.FormFieldVO;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,10 +27,11 @@ public class DemandWorkflow {
   private final DemandNotices notices;
   private final DemandApproval approval;
   private final DemandColumnConfig columnConfig;
+  private final DemandProperties properties;
   private static final String FROM =
       " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key";
   private static final String ROW_SELECT =
-      "SELECT d.id,d.form_key,d.request_no,d.title,d.submitter_name,d.submitted_by,d.department,d.anonymous,d.handler_id,d.decision,d.progress,d.reason,d.completion,d.create_time,d.update_time,d.public_version,d.publication_skipped,d.followup_at AS followup_at,d.approval_status,d.approval_mode,d.approval_step,d.revision,d.due_at,d.due_warn_at,d.extension_status,d.extension_due_at,d.urge_count,d.urged_at,c.handle_days,c.due_warn_hours,c.collect_only,f.name AS form_name,h.name AS handler_name,pub.published AS publication_published,pub.archived_at AS publication_archived_at,pub.deleted_at AS publication_deleted_at,pub.version AS publication_version,(SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') AS reply_time,CASE WHEN c.collect_only=TRUE THEN CASE WHEN r.seen_version IS NULL OR r.seen_version<d.public_version THEN TRUE ELSE FALSE END ELSE d.public_version>COALESCE(r.seen_version,1) END AS unread"
+      "SELECT d.id,d.form_key,d.request_no,d.title,d.submitter_id,d.submitter_name,d.submitted_by,d.department,d.anonymous,d.handler_id,d.decision,d.progress,d.reason,d.completion,d.create_time,d.update_time,d.public_version,d.publication_skipped,d.followup_at AS followup_at,d.approval_status,d.approval_mode,d.approval_step,d.revision,d.due_at,d.due_warn_at,d.extension_status,d.extension_due_at,d.urge_count,d.urged_at,c.handle_days,c.due_warn_hours,c.collect_only,f.name AS form_name,h.name AS handler_name,pub.published AS publication_published,pub.archived_at AS publication_archived_at,pub.deleted_at AS publication_deleted_at,pub.version AS publication_version,(SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') AS reply_time,CASE WHEN c.collect_only=TRUE THEN CASE WHEN r.seen_version IS NULL OR r.seen_version<d.public_version THEN TRUE ELSE FALSE END ELSE d.public_version>COALESCE(r.seen_version,1) END AS unread"
           + FROM
           + " LEFT JOIN rm_demand_form c ON c.form_key=d.form_key LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_publication pub ON pub.demand_id=d.id LEFT JOIN rm_demand_read r ON r.object_type='DEMAND' AND r.object_id=d.id AND r.user_id=?";
   /** 兼容旧调用：未指定状态时按全部处理。 */
@@ -523,14 +525,24 @@ public class DemandWorkflow {
       if ("PENDING".equals(String.valueOf(row.get("approvalStatus"))))
         approvalIds.add(String.valueOf(row.get("id")));
     Map<String, Map<String, Object>> approvalSummaries = approval.summaries(approvalIds);
+    Map<String, Boolean> handlerCache = new HashMap<>();
+    Map<String, Set<Long>> managerCache = new HashMap<>();
     for (Map<String, Object> row : rows) {
       String key = String.valueOf(row.get("formKey"));
       boolean collectOnly = flag(row.get("collectOnly"));
-      boolean staff = global || grants.canHandle(key) || grants.canManage(key);
+      boolean manage = global || grants.canManage(key);
+      boolean staff = global || grants.canHandle(key) || manage;
+      Long submitterKey = number(row.get("submitterId"));
+      boolean ownSubmitter =
+          userId != null && userId.equals(submitterKey) && !flag(row.get("anonymous"));
+      row.remove("submitterId");
+      boolean urgedToday = isToday(row.get("urgedAt"));
+      String urgeTarget =
+          resolveUrgeTarget(row, key, userId, manage, ownSubmitter, handlerCache, managerCache);
       row.put("collectOnly", collectOnly);
       if (collectOnly && ("mine".equals(scope) || !staff)) row.put("unread", false);
       row.put("canHandle", !collectOnly && grants.canHandle(key));
-      row.put("canManage", global || grants.canManage(key));
+      row.put("canManage", manage);
       boolean extensionPending =
           !collectOnly
               && "PENDING".equals(String.valueOf(row.get("extensionStatus")))
@@ -554,6 +566,9 @@ public class DemandWorkflow {
             })
           row.remove(field);
       }
+      row.put("canUrge", urgeTarget != null);
+      row.put("urgeTarget", urgeTarget);
+      row.put("urgedToday", urgedToday);
       row.put("followupPending", !collectOnly && row.remove("followupAt") != null);
       Map<String, Object> summary = approvalSummaries.get(String.valueOf(row.get("id")));
       if (summary != null) row.putAll(summary);
@@ -724,6 +739,10 @@ public class DemandWorkflow {
     Long submitterId = number(d.get("submitterId"));
     Long handlerId = number(d.get("handlerId"));
     boolean anonymous = flag(d.get("anonymous"));
+    boolean ownSubmitter =
+        userId != null && userId.equals(submitterId) && !anonymous;
+    boolean urgedToday = isToday(d.get("urgedAt"));
+    String urgeTarget = resolveUrgeTarget(d, formKey, userId, manage, ownSubmitter, null, null);
     Map<String, Object> raw =
         store.one("SELECT original_data FROM fm_user_form_data WHERE id=?", d.get("dataId"));
     if (raw == null) throw new BaseException("原始需求记录已不存在");
@@ -821,14 +840,6 @@ public class DemandWorkflow {
           extensionDecidedBy == null ? null : access.name(extensionDecidedBy));
       d.put("extension", extension);
       d.put(
-          "canUrge",
-          manage
-              && !collectOnly
-              && !approvalBlocked
-              && handlerId != null
-              && decisionPending
-              && access.table(formKey, handlerId));
-      d.put(
           "canApplyExtension",
           !collectOnly
               && !approvalBlocked
@@ -859,6 +870,9 @@ public class DemandWorkflow {
           store.rows(
               messageSql + "kind IN ('REPLY','EVENT','FOLLOWUP') ORDER BY create_time,id",
               demandId));
+    d.put("canUrge", urgeTarget != null);
+    d.put("urgeTarget", urgeTarget);
+    d.put("urgedToday", urgedToday);
     boolean collectionActive =
         store.count(
                 "SELECT COUNT(*) FROM fm_user_form WHERE form_key=? AND is_deleted=FALSE", formKey)
@@ -1264,28 +1278,39 @@ public class DemandWorkflow {
     if (handlerId != null && !handlerId.equals(previous))
       notices.assign(d, handlerId, userId, dueAt);
   }
-  /** 管理员催办经办人；同一需求每人每天只允许一次。 */
+  /** 提交人或单据管理员催办；每条需求每天只允许催办一次。 */
   @Transactional
   public void urge(String id, String note, Long userId) {
+    if (userId == null) throw new BaseException("请先登录", 401);
     Map<String, Object> d = demand(id, userId, null, true);
     String formKey = d.get("formKey").toString();
-    access.requireManage(formKey, userId);
     requireWorkflow(formKey);
-    approval.requireApproved(d);
+    boolean manage = access.manage(formKey, userId);
+    boolean own =
+        !flag(d.get("anonymous")) && userId.equals(number(d.get("submitterId")));
+    if (!manage && !own) throw new BaseException("仅提交人或单据管理员可催办", 403);
+    if (closedDemand(d)) throw new BaseException("该需求已办结，无需催办", 409);
     Long handlerId = number(d.get("handlerId"));
-    if (handlerId == null) throw new BaseException("该需求尚未分派经办人", 409);
-    if (!handlerUsable(formKey, handlerId))
-      throw new BaseException("经办人账号已停用或已失去经办权限，请重新分派", 409);
-    if (!"PENDING".equals(String.valueOf(d.get("decision"))))
-      throw new BaseException("该需求已发布处理结果，无需催办", 409);
-    Timestamp dayStart = Timestamp.valueOf(LocalDate.now().atStartOfDay());
-    if (store.count(
-            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=? AND kind=? AND demand_id=? AND create_time>=?",
-            handlerId,
-            DemandNotices.HANDLER_URGE,
-            id,
-            dayStart)
-        > 0) throw new BaseException("今日已催办该经办人，请明天再试", 409);
+    boolean handlerOk = handlerUsable(formKey, handlerId);
+    boolean targetManager;
+    if (own) {
+      targetManager =
+          DemandApproval.PENDING.equals(str(d.get("approvalStatus")))
+              || handlerId == null
+              || !handlerOk;
+      if (targetManager && !hasUrgeManager(formKey, userId, null))
+        throw new BaseException("该收集单暂无可接收催办的单据管理员", 409);
+    } else {
+      approval.requireApproved(d);
+      if (handlerId == null) throw new BaseException("该需求尚未分派经办人", 409);
+      if (!handlerOk)
+        throw new BaseException("经办人账号已停用或已失去经办权限，请重新分派", 409);
+      if (!"PENDING".equals(str(d.get("decision"))))
+        throw new BaseException("该需求已发布处理结果，无需催办", 409);
+      targetManager = false;
+    }
+    if (isToday(d.get("urgedAt")))
+      throw new BaseException("今日已催办该需求，请明天再试", 409);
     store.update(
         "UPDATE rm_demand SET urge_count=urge_count+1,urged_at=CURRENT_TIMESTAMP,update_time=CURRENT_TIMESTAMP WHERE id=?",
         id);
@@ -1294,16 +1319,99 @@ public class DemandWorkflow {
         id,
         userId,
         "AUDIT",
-        "催办经办人：" + access.name(handlerId) + (extra.isEmpty() ? "" : "，附言：" + clip(extra, 500)));
-    if (!notices.urge(d, handlerId, userId, extra))
-      throw new BaseException("催办通知发送失败，请稍后重试", 500);
+        (targetManager ? "催办单据管理员" : "催办经办人：" + access.name(handlerId))
+            + (extra.isEmpty() ? "" : "，附言：" + clip(extra, 500)));
+    boolean sent =
+        targetManager
+            ? notices.urgeManagers(d, userId, extra)
+            : notices.urge(d, handlerId, userId, extra);
+    if (!sent) throw new BaseException("催办通知发送失败，请稍后重试", 500);
   }
+
+  /** 不采纳、已完成或审批驳回视为办结，不再允许催办。 */
+  private boolean closedDemand(Map<String, Object> d) {
+    if (DemandApproval.REJECTED.equals(str(d.get("approvalStatus")))) return true;
+    String decision = str(d.get("decision"));
+    if ("REJECTED".equals(decision)) return true;
+    return "ACCEPTED".equals(decision) && "COMPLETED".equals(str(d.get("progress")));
+  }
+
+  /** 解析催办目标：提交人本人按状态提醒经办人或单据管理员；单据管理员保持原有经办催办口径。 */
+  private String resolveUrgeTarget(
+      Map<String, Object> d,
+      String formKey,
+      Long userId,
+      boolean manage,
+      boolean ownSubmitter,
+      Map<String, Boolean> handlerCache,
+      Map<String, Set<Long>> managerCache) {
+    if (userId == null || flag(d.get("collectOnly")) || closedDemand(d)) return null;
+    Long handlerId = number(d.get("handlerId"));
+    boolean handlerOk = handlerUsable(formKey, handlerId, handlerCache);
+    if (ownSubmitter) {
+      boolean toManager =
+          DemandApproval.PENDING.equals(str(d.get("approvalStatus")))
+              || handlerId == null
+              || !handlerOk;
+      if (toManager) return hasUrgeManager(formKey, userId, managerCache) ? "MANAGER" : null;
+      return "HANDLER";
+    }
+    if (manage) {
+      boolean approvalBlocked =
+          DemandApproval.PENDING.equals(str(d.get("approvalStatus")))
+              || DemandApproval.REJECTED.equals(str(d.get("approvalStatus")));
+      boolean decisionPending = "PENDING".equals(str(d.get("decision")));
+      if (!approvalBlocked && decisionPending && handlerOk) return "HANDLER";
+    }
+    return null;
+  }
+
+  /** 催办自然日判断：同一需求全局每天只允许催办一次，按业务时区计算。 */
+  private boolean isToday(Object value) {
+    Timestamp ts = DemandRounds.timestamp(value);
+    if (ts == null) return false;
+    ZoneId zone = ZoneId.of("Asia/Shanghai");
+    try {
+      String configured = properties == null ? null : properties.getZone();
+      if (configured != null && !configured.trim().isEmpty())
+        zone = ZoneId.of(configured.trim());
+    } catch (Exception ignored) {
+      zone = ZoneId.of("Asia/Shanghai");
+    }
+    Timestamp start = Timestamp.from(LocalDate.now(zone).atStartOfDay(zone).toInstant());
+    return !ts.before(start);
+  }
+
+  private boolean hasUrgeManager(
+      String formKey, Long operator, Map<String, Set<Long>> managerCache) {
+    Set<Long> recipients;
+    if (managerCache != null) {
+      recipients = managerCache.get(formKey);
+      if (recipients == null) {
+        recipients = notices.urgeManagerRecipients(formKey, operator);
+        managerCache.put(formKey, recipients);
+      }
+    } else {
+      recipients = notices.urgeManagerRecipients(formKey, operator);
+    }
+    return recipients != null && !recipients.isEmpty();
+  }
+
   /** 经办人仍为有效账户且保有本单经办或管理权限。 */
   private boolean handlerUsable(String formKey, Long handlerId) {
+    return handlerUsable(formKey, handlerId, null);
+  }
+
+  private boolean handlerUsable(
+      String formKey, Long handlerId, Map<String, Boolean> cache) {
     if (handlerId == null) return false;
-    if (store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) == 0)
-      return false;
-    return access.table(formKey, handlerId);
+    String cacheKey = formKey + "#" + handlerId;
+    if (cache != null && cache.containsKey(cacheKey)) return cache.get(cacheKey);
+    boolean usable =
+        store.count("SELECT COUNT(*) FROM ac_user WHERE id=? AND deleted=FALSE", handlerId) > 0
+            && access.table(formKey, handlerId);
+    if (cache != null) cache.put(cacheKey, usable);
+    return usable;
   }
   /** 经办人本人申请延期：提交新的处理时限与原因，等待单据管理员审批。 */
   @Transactional

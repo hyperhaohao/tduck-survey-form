@@ -160,7 +160,7 @@ class DemandWorkflowTest {
             formFields);
     departments = new DemandDepartments(store, access);
     workflow =
-        new DemandWorkflow(store, access, formItems, formFields, notices, approval, columnConfig);
+        new DemandWorkflow(store, access, formItems, formFields, notices, approval, columnConfig, properties);
     export = new DemandExport(workflow, formFields);
     brief = new DemandPublicationBrief(store, access, formItems, formFields, approval);
     submission = new DemandSubmission(store, access, formFields, notices, approval, push);
@@ -6201,17 +6201,31 @@ class DemandWorkflowTest {
   }
 
   @Test
-  void urgeRequiresManagerAndIsLimitedDaily() throws Exception {
+  void urgeAllowsSubmitterOrManagerAndIsLimitedDaily() throws Exception {
     String id = create(9620, 10L, false);
-    assignTo(id, 30);
-    workflow.urge(id, "请尽快处理", 50L);
+    Map<String, Object> submitterDetail = workflow.detail(id, 10L, null);
+    assertEquals(Boolean.TRUE, submitterDetail.get("canUrge"));
+    assertEquals("MANAGER", submitterDetail.get("urgeTarget"));
+    assertEquals(Boolean.FALSE, submitterDetail.get("urgedToday"));
+    // 未分派时提交人可催办，提醒单据管理员。
+    workflow.urge(id, "请尽快分派", 10L);
     assertEquals(
         1L,
         store.count(
-            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=50 AND kind='SUBMITTER_URGE' AND demand_id=?",
             id));
-    assertThrows(BaseException.class, () -> workflow.urge(id, null, 50L));
-    assertThrows(BaseException.class, () -> workflow.urge(id, null, 10L));
+    assertEquals(Boolean.TRUE, workflow.detail(id, 10L, null).get("urgedToday"));
+    // 当日提交人再次催办、管理员催办均拒绝，整条需求当天共享一次。
+    BaseException duplicate =
+        assertThrows(BaseException.class, () -> workflow.urge(id, null, 10L));
+    assertEquals(409, duplicate.getCode());
+    BaseException unrelated =
+        assertThrows(BaseException.class, () -> workflow.urge(id, null, 40L));
+    assertEquals(403, unrelated.getCode());
+    assignTo(id, 30);
+    BaseException sameDay =
+        assertThrows(BaseException.class, () -> workflow.urge(id, null, 50L));
+    assertEquals(409, sameDay.getCode());
     assertEquals(
         1L,
         store.count(
@@ -6221,6 +6235,117 @@ class DemandWorkflowTest {
         1,
         ((Number) store.one("SELECT urge_count FROM rm_demand WHERE id=?", id).get("urgeCount"))
             .intValue());
+    // 次日管理员可催办经办人，提交人当日仍不可重复。
+    Timestamp yesterday = Timestamp.valueOf(LocalDateTime.now().minusDays(1).withNano(0));
+    jdbc.update("UPDATE rm_demand SET urged_at=? WHERE id=?", yesterday, id);
+    workflow.urge(id, "请尽快处理", 50L);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            id));
+    assertEquals(
+        2,
+        ((Number) store.one("SELECT urge_count FROM rm_demand WHERE id=?", id).get("urgeCount"))
+            .intValue());
+    assertThrows(BaseException.class, () -> workflow.urge(id, null, 10L));
+  }
+
+  @Test
+  void submitterUrgesApprovalPendingAssignedAndClosedStates() throws Exception {
+    // 审批中：提交人可催办单据管理员。
+    String pending = create(9625, 10L, false);
+    jdbc.update("UPDATE rm_demand SET approval_status='PENDING' WHERE id=?", pending);
+    Map<String, Object> pendingDetail = workflow.detail(pending, 10L, null);
+    assertEquals(Boolean.TRUE, pendingDetail.get("canUrge"));
+    assertEquals("MANAGER", pendingDetail.get("urgeTarget"));
+    workflow.urge(pending, "请关注审批", 10L);
+    Map<String, Object> pendingNotice =
+        store.one(
+            "SELECT content FROM rm_demand_notice WHERE user_id=50 AND kind='SUBMITTER_URGE' AND demand_id=?",
+            pending);
+    assertNotNull(pendingNotice);
+    assertTrue(String.valueOf(pendingNotice.get("content")).contains("主管审批"));
+
+    // 已分派待处理：提交人催办经办人。
+    String assigned = create(9626, 10L, false);
+    assignTo(assigned, 30);
+    Map<String, Object> assignedDetail = workflow.detail(assigned, 10L, null);
+    assertEquals("HANDLER", assignedDetail.get("urgeTarget"));
+    workflow.urge(assigned, "请尽快处理", 10L);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            assigned));
+
+    // 采纳待实施、实施中、暂缓：办结前提交人均可催办经办人。
+    String planned = create(9627, 10L, false);
+    assignTo(planned, 30);
+    outcome(planned, "ACCEPTED", "PLANNED", "采纳", "");
+    assertEquals("HANDLER", workflow.detail(planned, 10L, null).get("urgeTarget"));
+    workflow.urge(planned, null, 10L);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            planned));
+    String inProgress = create(9628, 10L, false);
+    assignTo(inProgress, 30);
+    outcome(inProgress, "ACCEPTED", "IN_PROGRESS", "实施", "");
+    workflow.urge(inProgress, null, 10L);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            inProgress));
+    String deferred = create(9629, 10L, false);
+    assignTo(deferred, 30);
+    outcome(deferred, "DEFERRED", "NONE", "暂缓", "");
+    workflow.urge(deferred, null, 10L);
+    assertEquals(
+        1L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            deferred));
+
+    // 已完成、不采纳、审批驳回：不可催办。
+    String completed = create(9631, 10L, false);
+    assignTo(completed, 30);
+    outcome(completed, "ACCEPTED", "COMPLETED", "采纳", "完成");
+    assertFalse(Boolean.TRUE.equals(workflow.detail(completed, 10L, null).get("canUrge")));
+    assertThrows(BaseException.class, () -> workflow.urge(completed, null, 10L));
+    String rejected = create(9632, 10L, false);
+    jdbc.update("UPDATE rm_demand SET decision='REJECTED' WHERE id=?", rejected);
+    assertFalse(Boolean.TRUE.equals(workflow.detail(rejected, 10L, null).get("canUrge")));
+    assertThrows(BaseException.class, () -> workflow.urge(rejected, null, 10L));
+    String approvalRejected = create(9633, 10L, false);
+    jdbc.update("UPDATE rm_demand SET approval_status='REJECTED' WHERE id=?", approvalRejected);
+    assertFalse(
+        Boolean.TRUE.equals(workflow.detail(approvalRejected, 10L, null).get("canUrge")));
+    assertThrows(BaseException.class, () -> workflow.urge(approvalRejected, null, 10L));
+  }
+
+  @Test
+  void submitterUrgesUnusableHandlerNotifiesManagers() throws Exception {
+    String id = create(9634, 10L, false);
+    assignTo(id, 30);
+    jdbc.update("UPDATE ac_user SET deleted=TRUE WHERE id=30");
+    Map<String, Object> detail = workflow.detail(id, 10L, null);
+    assertEquals(Boolean.TRUE, detail.get("canUrge"));
+    assertEquals("MANAGER", detail.get("urgeTarget"));
+    workflow.urge(id, null, 10L);
+    Map<String, Object> notice =
+        store.one(
+            "SELECT content FROM rm_demand_notice WHERE user_id=50 AND kind='SUBMITTER_URGE' AND demand_id=?",
+            id);
+    assertNotNull(notice);
+    assertTrue(String.valueOf(notice.get("content")).contains("经办人暂不可用"));
+    assertEquals(
+        0L,
+        store.count(
+            "SELECT COUNT(*) FROM rm_demand_notice WHERE user_id=30 AND kind='HANDLER_URGE' AND demand_id=?",
+            id));
   }
 
   @Test
@@ -6316,13 +6441,23 @@ class DemandWorkflowTest {
     assertFalse(detail.containsKey("dueStatus"));
     assertFalse(detail.containsKey("extension"));
     assertFalse(detail.containsKey("handlerId"));
-    assertFalse(detail.containsKey("canUrge"));
+    assertFalse(detail.containsKey("urgeCount"));
+    assertFalse(detail.containsKey("urgedAt"));
+    assertEquals(Boolean.TRUE, detail.get("canUrge"));
+    assertEquals("HANDLER", detail.get("urgeTarget"));
+    assertEquals(Boolean.FALSE, detail.get("urgedToday"));
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> rows =
         (List<Map<String, Object>>)
             workflow.list(10L, "mine", "all", "", "", "", "", "", "", "", 1, 20).get("rows");
     assertFalse(rows.get(0).containsKey("dueAt"));
     assertFalse(rows.get(0).containsKey("dueStatus"));
+    assertFalse(rows.get(0).containsKey("urgeCount"));
+    assertFalse(rows.get(0).containsKey("urgedAt"));
+    assertFalse(rows.get(0).containsKey("submitterId"));
+    assertEquals(Boolean.TRUE, rows.get(0).get("canUrge"));
+    assertEquals("HANDLER", rows.get(0).get("urgeTarget"));
+    assertEquals(Boolean.FALSE, rows.get(0).get("urgedToday"));
     // 非 staff 无法通过时限筛选探测状态：筛选被忽略，行数不随时限条件变化。
     assertEquals(1L, listDue(10L, "mine", "OVERDUE").get("total"));
     assertEquals(1L, listDue(10L, "mine", "NONE").get("total"));
