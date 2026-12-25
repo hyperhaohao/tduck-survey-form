@@ -1,6 +1,6 @@
 # 237 瑞玛问卷新环境部署说明
 
-**237（`ai-server`）当前部署 2026-12-17 回收站独立页面版本（含回收站独立成页并按需求台账样式展示、收集单管理员展示与时间线下一环节、单条需求删除可恢复回收站、恢复单据管理员删除权限与回收站页签、主管本人提交自动跳过主管部门审批层级、待我处理未读定位与处理状态卡精修）：JAR `8dd4c9a2…`、镜像 `sha256:36892edd…`；静态 164 个文件、`index.html` `a6729900…`（web 包 `019bae8a…`）。** 内网入口 `http://192.168.1.237:18000`；外网 `http://jnrmdq.cn:93`（2026-12-15 起由 `wanghao.yun:93` 切换；路由器公网端口 93 已映射并验证）。237 已正式切换为生产环境。
+**237（`ai-server`）当前部署 2026-12-25 附件图片缩放、提交人催办与「我的需求」一键催办版（含附件图片缩放工具条/拖拽/双指、提交人催办与单据管理员通知、按需求每日一次限制、「我的需求」一键催办与消息中心 `SUBMITTER_URGE` 类型）：JAR `2a593ce2…`、镜像 `sha256:6d96b7fd…`；静态 164 个文件、`index.html` `903c6136…`（web 包 `46de7586…`），详见第四节 2026-12-25 记录。** 内网入口 `http://192.168.1.237:18000`；外网 `http://jnrmdq.cn:93`（2026-12-15 起由 `wanghao.yun:93` 切换；路由器公网端口 93 已映射并验证）。237 已正式切换为生产环境。
 
 ## 目录
 
@@ -27,7 +27,7 @@
 ## 二、数据迁移
 
 - 从 240 `ruima_survey` 数据库迁移：6 个表单（其中 2 个已删除、2 个活跃收集单）、2 条需求、3 份答卷、0 个附件；迁移后计数一致。
-- `sys_env_config` 更新：`fileEnvConfig.domain=http://wanghao.yun:93/u`、`systemInfoConfig.webBaseUrl=http://wanghao.yun:93`；`jwtEnvConfig` 已生成 237 独立新密钥；`deepSeekEnvConfig` 随库迁移，AI 仍指向 236 的 New API 网关。
+- `sys_env_config` 更新：`fileEnvConfig.domain=http://jnrmdq.cn:93/u`、`systemInfoConfig.webBaseUrl=http://jnrmdq.cn:93`（2026-12-15 域名切换后）；`jwtEnvConfig` 已生成 237 独立新密钥；`deepSeekEnvConfig` 随库迁移，AI 仍指向 236 的 New API 网关。
 - 迁移转储含 AI Key 与密码哈希，仅在受限目录临时保存，导入后已删除；未写入普通目录或 Git。
 - `rm_demand_identity` 的 issuer 仍为 `http://192.168.1.237:13004`，`ruima-admin` 到本地 `ac_user.id=1` 的映射继续有效。
 - 2026-11-25 权限细分与部门主管已部署：迁移顺序为 `doc/ruima-demand-migration-20261125-capability.sql`（新建 `rm_demand_permission` 并迁移存量后台管理员为 `form.manage`）→ `doc/ruima-demand-migration-20261125-dept-leader.sql`（新增 `rm_demand_dept.leader_id`）→ 后端 → 前端。部署后 `/demand/admin` 仅全局管理员，存量后台管理员改用 `/demand/manage`「单据管理」页；组织架构与用户管理需在“平台权限授权”另行授予。回滚保留 `rm_demand_admin` 与 `user_id=0` 锁行，新表不删除。
@@ -70,8 +70,9 @@
 ## 三、Casdoor
 
 - 新建独立应用 `admin/app-ruima-survey-237`，组织 `ruima`，未修改其他应用登录配置。
-- 回调：`http://wanghao.yun:93/auth/oidc/callback`（主）、`http://192.168.1.237:18000/auth/oidc/callback`（内网备用）。
-- 应用配置：issuer `http://192.168.1.237:13004`，authorization endpoint `http://wanghao.yun:9999/login/oauth/authorize`，`redirect-uri` 与 `frontend-base` 为公网地址。
+- 回调：`http://jnrmdq.cn:93/auth/oidc/callback`（主）、`http://192.168.1.237:18000/auth/oidc/callback`（内网备用）。
+- 应用配置：issuer `http://192.168.1.237:13004`，authorization endpoint `http://jnrmdq.cn:9999/login/oauth/authorize`，`redirect-uri` 与 `frontend-base` 为公网地址。
+- 2026-12-15 域名切换：公网回调、应用入口、上传基址与授权入口已由 `wanghao.yun` 统一切换为 `jnrmdq.cn`；下方及历史验证记录中的旧域名为当时验证事实。
 - 内网临时切换到内网回调后，真实浏览器 Casdoor 登录成功（`ruima-admin` → 维护管理员，后台管理菜单可见）；随后已切回公网回调。
 
 ## 四、验证记录
@@ -132,11 +133,17 @@
 
 - 2026-12-17 回收站独立页面等版本部署（服务器 UTC 13:40–13:42）：将 2026-12-16 至 2026-12-17 已在 240 验证的改动发布到 237（恢复单据管理员删除权限与回收站页签、单条需求软删除回收站、收集单管理员展示与时间线下一环节、回收站独立页面及左侧入口）。执行第 25 项迁移（逐列/索引检查，全部 applied）：`rm_demand.deleted_by`、`rm_demand.deleted_at`、`idx_rm_demand_deleted`；迁移后软删除需求 0 条。JAR `5987fb8f…` → `8dd4c9a2…`，应用镜像 `sha256:419c5f80…` → `sha256:36892edd…`，旧镜像保留 `ruima/survey:pre-recycle-page-20261217-134024`；静态 164 个文件、`index.html` `bbadeb11…` → `a6729900…`（web 包 `019bae8a…`），先非入口资源、最后原子替换 `index.html`，逐文件 SHA256 校验通过。备份 `backups/recycle-page-20261217-134024`（旧 JAR、旧镜像 ID、旧静态包、全库 dump，0700/0600），staging `staging/recycle-page-20261217-134024`，报告 `reports/recycle-page-20261217-134024.json`。验证：app healthy，运行时 JAR 哈希一致；16 个页面 200（含 `/demand/recycle`），外网 `/` 与 `/demand/recycle` 200 且 `/` 哈希与 `a6729900…` 一致，marker 资源 `js/chunk-5c7f7749.1e69d9c8.js` 200；维护账号只读冒烟 `involved` 16、`view=pending` 16、`scope=ledger` 19、`admin/forms` 5、`publications` 5、`admin/forms/deleted` 5、旧 `/requests/deleted` 0；`requests/deleted/summary` 0 个收集单/0 条，`requests/deleted/page`（`KhF3G7y8`）total 0、rows 0；`forms` 4 个、`admin/forms` 5 个及 `KhF3G7y8` 元数据均返回 `managerNames` 列表且存在非空名单；最新需求 `nextStep=ASSIGN`（待单据管理员分派经办人），公开 SSE 与未登录删除均返回业务 401。部署前后 20 张业务表计数一致（demands 19、forms 8、users 105、fm_forms 10、fm_form_data 41、publications 5、messages 62、notices 606、ACL 37 等），仅 `ruima-survey-app-1` 重建，Nginx、compose、Dockerfile、application-test.yml、runtime/dingtalk.json 哈希及其他容器均不变；未写入任何业务数据；240 未更新。
 
+- 2026-12-25 附件图片缩放、提交人催办与「我的需求」一键催办部署（服务器 UTC 记录 `10:32`）：将 2026-12-25 已在 240 验证的版本发布到 237，无数据库迁移、无新接口、Nginx/配置未改；仅重建 `ruima-survey-app-1`，容器 healthy，其余容器保持部署前状态。JAR `8dd4c9a2…` → `2a593ce2…`；应用镜像 `sha256:36892edd…` → `sha256:6d96b7fd…`；静态 164 个文件，`index.html` `fe439ce9…` → `903c6136…`（web 包 `46de7586…`），先非入口资源后原子替换 `index.html`，164/164 SHA256 校验通过、无残余 `.part`；marker 资源 `js/chunk-34bb237c.17e37869.js` 返回 200。回退标签 `ruima/survey:pre-urge-zoom-20261225-103102`，备份 `/data/apps/ruima-survey/backups/urge-zoom-20261225-103102`（含 DB 转储、JAR、静态、配置哈希），staging `/data/apps/ruima-survey/staging/urge-zoom-20261225-103102`，报告 `/data/apps/ruima-survey/reports/urge-zoom-20261225-103102.json`。
+- 部署冒烟：16 个页面均 200；内网 `http://192.168.1.237:18000/` 与外网 `http://jnrmdq.cn:93/` 返回 `index.html` SHA256 均为 `903c6136…`；维护账号只读 API 通过（`scope=involved` 25、`view=pending` 25、`scope=ledger` 34、`adminForms` 7、`publications` 5、capabilities 200）。
+- 合成验收（不通知真实员工）：临时创建 1 个 `SELECTED` 合成收集单、2 个合成账户（管理员/经办人，均无钉钉映射）、2 条合成需求及对应答卷数据；未分派需求详情 `urgeTarget=MANAGER`，催办写入合成管理员 1 条 `SUBMITTER_URGE`（含「尚未分派」与附言），已分派需求 `urgeTarget=HANDLER`，写入合成经办人 1 条 `HANDLER_URGE`；两条当日重复催办均返回业务码 409、`urge_count=1`，`scope=mine` 列表返回 `canUrge/urgeTarget/urgedToday` 且 `urgedToday=true`；真实接收人通知 0、非 `SKIPPED` 钉钉推送 0。按精确表单/需求/答卷/用户 ID 清理后残余均为 0，部署前后 20 张表计数一致（`rm_demand` 34、`rm_demand_form` 11、`ac_user` 105、`fm_user_form` 13、`fm_user_form_data` 56、`rm_demand_notice` 654、`rm_demand_publication` 5、`rm_demand_message` 86、`rm_demand_push` 191、`rm_demand_acl` 40 等）。
+- 回退：从备份恢复静态（`index.html` 最后写）、还原 `build/application.jar`/`release/application.jar` 并切回 `ruima/survey:pre-urge-zoom-20261225-103102` 后重建 app；无数据库迁移。
+- 部署来源为本地工作区（部署时后端 HEAD `a982eb2`、前端 HEAD `7768edf`，均为未提交修改）；代码未提交、未推送。
+
 ## 五、外网映射与验证
 
 1. 路由器已将公网端口 93 转发到 `192.168.1.237:18000`（TCP）。
-2. 外网 `http://wanghao.yun:93` 与 `http://58.56.114.138:93` 均返回 200。
-3. Casdoor 公网登录完整回调到 `http://wanghao.yun:93/auth/oidc/callback`，`ruima-admin` 登录后进入 `/demand/home`，后台管理可见 4 个活跃收集单。
+2. 当前外网入口 `http://jnrmdq.cn:93` 与 IP 入口 `http://58.56.114.138:93` 均返回 200（2026-12-15 核对；旧域名 `wanghao.yun` 已统一切换为 `jnrmdq.cn`）。
+3. Casdoor 公网回调与授权入口已切换为 `http://jnrmdq.cn:93/auth/oidc/callback` 与 `http://jnrmdq.cn:9999/login/oauth/authorize`（2026-12-15 核对授权入口返回 200）；原 2026-11-16 验证记录使用 `http://wanghao.yun:93/auth/oidc/callback`，`ruima-admin` 登录后进入 `/demand/home`，后台管理可见 4 个活跃收集单。
 4. 公网打开真实表单 `/s/EpA5AG0f`，填写标题与说明后提交成功，返回需求编号 `REQ-20261116-821E5395`；合成需求与答卷已按精确 ID 清理，未残留。
 5. 当前为 HTTP 明文；后续建议补 HTTPS 证书。若运营商或浏览器拦截低端口 93，改用其他公网端口，并同时更新 `fileEnvConfig.domain`、`application-test.yml` 的 `redirect-uri/frontend-base`、Casdoor 应用回调。
 
@@ -179,4 +186,4 @@ sudo nginx -t && sudo nginx -s reload
 - 异机备份：尚未执行；现有备份在 `/data/apps/ruima-survey/backups/`。
 - 整栈恢复：未演练。
 - 多人并发压测：未执行。
-- 业务试点验收：未完成。
+- 业务试点验收：未单独形成记录（237 已正式切换为生产环境）。

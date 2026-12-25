@@ -2,7 +2,7 @@
 
 **瑞玛需求征集已在 http://192.168.1.240:18000 部署，沿用原填鸭界面风格，默认登录填写、可选匿名。** 本目录保留无凭据部署模板；实际配置由服务器受限运行目录维护，不复制到仓库。
 
-**2026-12-17 240 当前为回收站独立页面（按需求台账样式）版：无数据库迁移；后端 JAR `26e986aa…` → `8dd4c9a2…`、应用镜像 `sha256:1ecf8148…` → `sha256:28ac29bd88f0c6e9c68032fd3a313171deb833efcad4f044905d1787659b6baf`，静态 164 个文件、`index.html` `9dde91ca…` → `a6729900…`（web 包 `d95c88c9…`）；Nginx 未改，16 个页面 200、只读 API 冒烟通过（`/requests/deleted/summary` 与 `/requests/deleted/page`），部署前后 8 张业务表计数一致且未写入测试数据，详见第五十四节；上一版收集单管理员展示与时间线下一环节版见第五十三节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
+**2026-12-25 240 当前为附件图片缩放、提交人催办与「我的需求」一键催办版：无数据库迁移、Nginx 与配置未改；后端 JAR `8dd4c9a2…` → `2a593ce2…`、应用镜像 `sha256:28ac29bd…` → `sha256:045ee18c…`，静态 164 个文件、`index.html` `fe439ce9…` → `903c6136…`（web 包 `f42125b7…`）；仅重建 `ruima-survey-test-app-1`，16 个页面 200、只读 API 与 2 条合成催办验收通过并清理，部署前后 9 张表计数一致，详见第五十五节；上一版回收站独立页面见第五十四节。240 是 237 的前置测试环境：先在 240 验证，通过后再迁移 237。** 钉钉应用凭证尚未配置，240 上 `ruima.demand.dingtalk.enabled` 默认关闭，不会向真实员工发送消息；验证真实待办/工作通知前需在 240 受限 secrets 增加钉钉配置并重启 app。
 
 ## 一、运行配置
 
@@ -45,7 +45,7 @@ sudo nginx -t
 - 本次合成测试用户、答卷与附件按确切归属清理，保留空样例收集单及员工权限。原有服务基线与备份验证结果以服务器 `reports/closeout.json`、`backup-verification.json` 为准。
 - 本机数据库原生导入及表行数比对不等于整栈恢复；尚未完成异机备份、整栈恢复、并发压测和业务试点验收。
 
-后续事项：内网试用、确认实际收集单与经办授权、配置独立备份目标，再评估正式切换。
+后续事项：237 已正式切换为生产环境，240 继续作为测试/回退环境；后续配置独立备份目标并持续收集使用反馈。
 
 ## 五、2026-11-14品牌更新
 
@@ -595,3 +595,13 @@ sudo nginx -t
 - 部署冒烟：16 个页面均 200；HTTP 返回 `/` 的 SHA256 与 `a6729900…` 一致；维护账号只读 API 通过（`capabilities`、`scope=involved` 15、`view=pending` 15、`scope=ledger` 17、`adminForms` 4、`publications` 2、`/admin/forms/deleted` 2 行、`/requests/deleted` 1 行）；`/requests/deleted/summary` 返回 1 个收集单汇总（合计 1 条已删需求），`/requests/deleted/page`（`formKey=Dzd7Wxjt`）返回 total 1、rows 1，与汇总计数一致；部署前后数据计数一致（rm_demand 18、rm_demand_form 2、ac_user 5、fm_user_form 6、rm_demand_publication 4、rm_demand_notice 32、rm_demand_message 14、rm_demand_acl 3），未写入测试数据。
 - 回退：从 `/data/apps/ruima-survey-test/backups/recycle-page-20261217-171256/web.tar.gz` 恢复静态（`index.html` 最后写），切回 `ruima/survey-test:pre-recycle-page-20261217-171256` 并重启 app；无数据库迁移。
 - 部署来源为本地工作区（部署时后端 HEAD `153978f`、前端 HEAD `cbeb43d`，均为未提交修改）；代码已提交并推送 `origin/haoX/tduck-demand-loop`（后端 `39fb09e`、前端 `72b0c8f`），文档随后提交；237 未更新。
+
+## 五十五、2026-12-25 附件图片缩放、提交人催办与「我的需求」一键催办部署
+
+- 内容：附件图片预览新增工具条缩放（50%–400%，25% 步进）、固定舞台、滚轮 10%、双击 100%/200%、放大后拖拽平移与手机双指缩放，关闭/切换复位，保留 PDF 内嵌与其他附件提示；需求详情新增独立「催办」操作弹窗（提交人未分派/审批中/经办人不可用提醒单据管理员，否则提醒经办人；办结前均可催办，只收集/不采纳/已完成/审批驳回不可催办），提交人与单据管理员共享每条需求每日一次限制，详情/列表返回 `canUrge/urgeTarget/urgedToday` 且不扩大内部字段暴露；「我的需求」收集单内新增「一键催办」（当前收集单全量、不受筛选/分页影响，逐条调用，409 今日已催办计跳过）与「今日已催办」标签；消息中心增加 `SUBMITTER_URGE`（提交人催办）类型及待我处理跳转。新增 `DemandNotices.urgeManagers/urgeManagerRecipients`；`DemandWorkflow` 的每日判断按业务时区并注入 `DemandProperties`。无数据库迁移、无新接口、无 Nginx/配置变更。
+- 测试：后端 `mvn -B -pl tduck-api -am package` 234 项通过（DemandWorkflowTest 190，新增提交人催办/经办人不可用/办结状态与列表字段断言）；前端生产构建 164 个文件、`index.html` `fe439ce9…` → `903c6136…`（web 包 `f42125b7…`），定向 e2e 15/15（修正移动端催办确认框宽度后），全量 e2e 191 项中 190 通过（唯一持续失败为既有台账鉴权用例 `assigned admin uses document management and no role grant`，与本次改动无关）。日志保留于本地 `.tools/e2e-full-urge.log`、`.tools/urge-zoom-240-run.log`。
+- 构建校验：JAR SHA256 `2a593ce28dba6716d26695496ce74364dc327cefff46c12edc3a40ab3df4816a`；静态 164 个文件，`index.html` SHA256 `903c61367a26bc512979930f794d3c417438a35212881ce3644ab3fac1f42889`，web 包 `f42125b79251bfdbc00424df9664a980b395dd27df5693efa70032a6a0320a5f`；先非入口资源后原子替换 `index.html`，164/164 SHA256 校验通过、无残余 `.part`。marker 资源 `js/chunk-34bb237c.17e37869.js`/`js/chunk-feea6fa4.366116c9.js` 等返回 200，命中「图片缩放」「一键催办」「提交人催办」「SUBMITTER_URGE」等标记。
+- 部署：应用镜像 `sha256:28ac29bd…` → `sha256:045ee18c7bfe613156c7317c9d410ddd723a79d4dbadbaa5db29a75098867ea1`；回退标签 `ruima/survey-test:pre-urge-zoom-20261225-181237`，备份 `/data/apps/ruima-survey-test/backups/urge-zoom-20261225-181237`（含 DB 转储、JAR、静态、配置哈希），staging `/data/apps/ruima-survey-test/staging/urge-zoom-20261225-181237`，报告 `/data/apps/ruima-survey-test/reports/urge-zoom-20261225-181237.json`；仅 `ruima-survey-test-app-1` 重建，容器 healthy，其余容器、Nginx 与五份配置哈希不变；无迁移。
+- 部署冒烟与合成验收：16 个页面均 200；HTTP 返回 `/` 的 SHA256 与 `903c6136…` 一致；维护账号只读 API 通过（`scope=involved` 15、`view=pending` 15、`scope=ledger` 17、`adminForms` 4、`publications` 2）；使用 2 条合成需求（已建对应 `fm_user_form_data`，提交人为维护账号）调用真实催办接口：未分派需求详情 `urgeTarget=MANAGER`，催办写入单据管理员 1 条 `SUBMITTER_URGE`（含「尚未分派」与附言），当日重复返回业务码 409「今日已催办该需求，请明天再试」，`urge_count=1`；已分派需求 `urgeTarget=HANDLER`，催办写入经办人 1 条 `HANDLER_URGE`，无 `SUBMITTER_URGE`，当日重复 409、`urge_count=1`；按精确需求 ID、答卷数据 ID 与关联表清理后残余均为 0，部署前后 9 张表计数一致（`rm_demand` 18、`rm_demand_form` 2、`ac_user` 5、`fm_user_form` 6、`fm_user_form_data` 23、`rm_demand_publication` 4、`rm_demand_notice` 40、`rm_demand_message` 14、`rm_demand_acl` 3）。
+- 回退：从备份恢复静态（`index.html` 最后写）、还原 `build/application.jar`/`release/application.jar` 并切回 `ruima/survey-test:pre-urge-zoom-20261225-181237` 后重建 app；无数据库迁移。
+- 部署来源为本地工作区（部署时后端 HEAD `a982eb2`、前端 HEAD `7768edf`，均为未提交修改）；代码未提交、未推送；237 未更新。
