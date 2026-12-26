@@ -1,6 +1,6 @@
 # 237 瑞玛问卷新环境部署说明
 
-**237（`ai-server`）当前部署 2026-12-25 附件图片缩放、提交人催办与「我的需求」一键催办版（含附件图片缩放工具条/拖拽/双指、提交人催办与单据管理员通知、按需求每日一次限制、「我的需求」一键催办与消息中心 `SUBMITTER_URGE` 类型）：JAR `2a593ce2…`、镜像 `sha256:6d96b7fd…`；静态 164 个文件、`index.html` `903c6136…`（web 包 `46de7586…`），详见第四节 2026-12-25 记录。** 内网入口 `http://192.168.1.237:18000`；外网 `http://jnrmdq.cn:93`（2026-12-15 起由 `wanghao.yun:93` 切换；路由器公网端口 93 已映射并验证）。237 已正式切换为生产环境。
+**237（`ai-server`）当前部署 2026-12-26 列表列筛选、列拖动排序、表头右键菜单与图片鼠标锚点缩放版（含列表列筛选查询参数、字段元数据、列拖动/隐藏/右键菜单、全列表表头筛选与图片锚点缩放）：JAR `9fbe0f02…`、镜像 `sha256:0cd05730…`；静态 164 个文件、`index.html` `bd92b88e…`（web tar `9167acd9…`），详见第四节 2026-12-26 记录。** 内网入口 `http://192.168.1.237:18000`；外网 `http://jnrmdq.cn:93`（2026-12-15 起由 `wanghao.yun:93` 切换；路由器公网端口 93 已映射并验证）。237 已正式切换为生产环境。
 
 ## 目录
 
@@ -137,7 +137,11 @@
 - 部署冒烟：16 个页面均 200；内网 `http://192.168.1.237:18000/` 与外网 `http://jnrmdq.cn:93/` 返回 `index.html` SHA256 均为 `903c6136…`；维护账号只读 API 通过（`scope=involved` 25、`view=pending` 25、`scope=ledger` 34、`adminForms` 7、`publications` 5、capabilities 200）。
 - 合成验收（不通知真实员工）：临时创建 1 个 `SELECTED` 合成收集单、2 个合成账户（管理员/经办人，均无钉钉映射）、2 条合成需求及对应答卷数据；未分派需求详情 `urgeTarget=MANAGER`，催办写入合成管理员 1 条 `SUBMITTER_URGE`（含「尚未分派」与附言），已分派需求 `urgeTarget=HANDLER`，写入合成经办人 1 条 `HANDLER_URGE`；两条当日重复催办均返回业务码 409、`urge_count=1`，`scope=mine` 列表返回 `canUrge/urgeTarget/urgedToday` 且 `urgedToday=true`；真实接收人通知 0、非 `SKIPPED` 钉钉推送 0。按精确表单/需求/答卷/用户 ID 清理后残余均为 0，部署前后 20 张表计数一致（`rm_demand` 34、`rm_demand_form` 11、`ac_user` 105、`fm_user_form` 13、`fm_user_form_data` 56、`rm_demand_notice` 654、`rm_demand_publication` 5、`rm_demand_message` 86、`rm_demand_push` 191、`rm_demand_acl` 40 等）。
 - 回退：从备份恢复静态（`index.html` 最后写）、还原 `build/application.jar`/`release/application.jar` 并切回 `ruima/survey:pre-urge-zoom-20261225-103102` 后重建 app；无数据库迁移。
-- 部署来源为本地工作区（部署时后端 HEAD `a982eb2`、前端 HEAD `7768edf`，均为未提交修改）；代码未提交、未推送。
+- 2026-12-26 列表列筛选、列拖动排序、表头右键菜单与图片鼠标锚点缩放部署（服务器 UTC 记录 `13:16`）：将 2026-12-26 已在 240 验证的版本以「后端 JAR+前端静态」组合发布到 237，无数据库迁移、Nginx/配置未改；仅重建 `ruima-survey-app-1`，容器 healthy，其余容器保持部署前状态。JAR `2a593ce2…` → `9fbe0f02…`；应用镜像 `sha256:6d96b7fd…` → `sha256:0cd05730…`；静态 164 个文件，`index.html` `903c6136…` → `bd92b88e…`（web 包 `9167acd9…`），先非入口资源后原子替换 `index.html`，逐文件 SHA256 校验通过；marker 资源 `js/chunk-4dfb4056.ced6db0c.js` 返回 200。回退标签 `ruima/survey:pre-colfilter-layout-20261226-131350`，备份 `/data/apps/ruima-survey/backups/colfilter-layout-release-20261226-131350`（含 DB 转储、JAR、静态、配置哈希），staging `/data/apps/ruima-survey/staging/colfilter-layout-release-20261226-131350`，报告 `/data/apps/ruima-survey/reports/colfilter-layout-release-20261226-131350.json`。
+- 部署冒烟：16 个页面均 200；内网 `http://192.168.1.237:18000/` 与外网 `http://jnrmdq.cn:93/` 返回 `index.html` SHA256 均为 `bd92b88e…`；维护账号只读 API 通过（`scope=involved` 25、`view=pending` 25、`scope=ledger` 38、`ledgerSubmitterNoMatch=0`、`ledgerRequestNoNoMatch=0`、`adminForms` 7、`publications` 5、capabilities 200）。部署前后 20 张业务表计数一致（`rm_demand` 38、`rm_demand_form` 11、`ac_user` 105、`fm_user_form` 13、`fm_user_form_data` 60、`rm_demand_notice` 689、`rm_demand_publication` 5、`rm_demand_message` 114、`rm_demand_push` 230、`rm_demand_acl` 40 等），未写入业务数据。
+- 首次仅静态部署失败并自动回滚（服务器 UTC `12:56`）：旧后端 JAR `2a593ce2…` 不支持列筛选查询参数，只读校验 `ledgerSubmitterNoMatch` 返回 38 条（期望 0），脚本自动将静态恢复为旧 `index.html` `903c6136…`，未修改后端 JAR、镜像、容器、Nginx 或配置；失败报告 `/data/apps/ruima-survey/reports/colfilter-layout-20261226-125611.json`、备份 `/data/apps/ruima-survey/backups/colfilter-layout-20261226-125611`。随后改为上述后端 JAR+静态组合发布并验证通过。
+- 回退：从备份恢复静态（`index.html` 最后写）、还原旧 JAR 并切回 `ruima/survey:pre-colfilter-layout-20261226-131350` 后重建 app；无数据库迁移。
+- 部署来源为本地工作区（后端 `9fbe0f02…` 对应提交 `b7d0ab5`，前端 `bd92b88e…` 对应提交 `662ac17` 及文档提交）；后端代码已本地提交（`b7d0ab5`），文档随后单独提交。
 
 ## 五、外网映射与验证
 
