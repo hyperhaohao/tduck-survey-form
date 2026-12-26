@@ -87,6 +87,36 @@ public class DemandExport {
       String submitEnd,
       String dueStatus,
       String view) {
+    return requests(
+        userId,
+        scope,
+        status,
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        dueStatus,
+        view,
+        Collections.emptyMap());
+  }
+  /** 导出当前筛选条件下的需求列表，支持扩展列筛选与表单题目筛选。 */
+  public ExportFile requests(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      String dueStatus,
+      String view,
+      Map<String, String> filters) {
     Map<String, Object> data =
         workflow.exportRows(
             userId,
@@ -101,6 +131,7 @@ public class DemandExport {
             submitEnd,
             dueStatus,
             view,
+            filters,
             MAX_ROWS);
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> rows = (List<Map<String, Object>>) data.get("rows");
@@ -190,8 +221,28 @@ public class DemandExport {
       String keyword,
       String submitStart,
       String submitEnd) {
+    return publications(
+        userId, formKey, keyword, submitStart, submitEnd, "", "", "", "", "", "");
+  }
+  /** 导出已发布公示，支持填报者、经办人、采纳结果、实施进度与更新时间范围筛选。 */
+  public ExportFile publications(
+      Long userId,
+      String formKey,
+      String keyword,
+      String submitStart,
+      String submitEnd,
+      String submitter,
+      String handler,
+      String decision,
+      String progress,
+      String updateStart,
+      String updateEnd) {
     List<Map<String, Object>> all = workflow.publications(userId, false);
     String q = keyword == null ? "" : keyword;
+    String submitterFilter = submitter == null ? "" : submitter.trim();
+    String handlerFilter = handler == null ? "" : handler.trim();
+    String decisionFilter = decision == null ? "" : decision.trim();
+    String progressFilter = progress == null ? "" : progress.trim();
     List<Map<String, Object>> matched = new ArrayList<>();
     for (Map<String, Object> row : all) {
       if (formKey != null
@@ -200,9 +251,21 @@ public class DemandExport {
       if (!q.isEmpty()
           && !str(row.get("title")).contains(q)
           && !str(row.get("requestNo")).contains(q)) continue;
+      if (!submitterFilter.isEmpty()
+          && !containsIgnoreCase(str(row.get("submitterName")), submitterFilter)) continue;
+      if (!handlerFilter.isEmpty()
+          && !containsIgnoreCase(str(row.get("handlerName")), handlerFilter)) continue;
+      if (!decisionFilter.isEmpty() && !matchesDecision(row, decisionFilter)) continue;
+      if (!progressFilter.isEmpty() && !progressFilter.equals(str(row.get("progress"))))
+        continue;
       String day = time(row.get("createTime")).substring(0, Math.min(10, time(row.get("createTime")).length()));
       if (submitStart != null && !submitStart.isEmpty() && day.compareTo(submitStart) < 0) continue;
       if (submitEnd != null && !submitEnd.isEmpty() && day.compareTo(submitEnd) > 0) continue;
+      String updateDay =
+          time(row.get("updateTime")).substring(0, Math.min(10, time(row.get("updateTime")).length()));
+      if (updateStart != null && !updateStart.isEmpty() && updateDay.compareTo(updateStart) < 0)
+        continue;
+      if (updateEnd != null && !updateEnd.isEmpty() && updateDay.compareTo(updateEnd) > 0) continue;
       matched.add(row);
     }
     boolean truncated = matched.size() > MAX_ROWS;
@@ -282,6 +345,21 @@ public class DemandExport {
 
   private static String str(Object value) {
     return value == null ? "" : value.toString();
+  }
+
+  private static boolean containsIgnoreCase(String text, String keyword) {
+    return text != null
+        && keyword != null
+        && text.toLowerCase(Locale.ROOT).contains(keyword.toLowerCase(Locale.ROOT));
+  }
+
+  /** 公示采纳结果筛选：审批驳回按“已驳回”匹配，待评估不含审批驳回。 */
+  private static boolean matchesDecision(Map<String, Object> row, String decision) {
+    String approval = str(row.get("approvalStatus"));
+    if ("APPROVAL_REJECTED".equals(decision)) return "REJECTED".equals(approval);
+    if ("PENDING".equals(decision))
+      return "PENDING".equals(str(row.get("decision"))) && !"REJECTED".equals(approval);
+    return decision.equals(str(row.get("decision")));
   }
 
   @SuppressWarnings("unchecked")

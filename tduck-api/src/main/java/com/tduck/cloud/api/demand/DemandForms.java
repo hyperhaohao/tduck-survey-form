@@ -423,6 +423,7 @@ public class DemandForms {
       item.put("value", field.getValue());
       item.put("label", field.getLabel());
       item.put("type", field.getType());
+      item.put("options", DemandColumnConfig.optionsOf(field));
       options.add(item);
     }
     return options;

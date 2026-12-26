@@ -138,22 +138,60 @@ public class DemandWorkflow {
       String view,
       int page,
       int size) {
+    return list(
+        userId,
+        scope,
+        status,
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        dueStatus,
+        view,
+        Collections.emptyMap(),
+        page,
+        size);
+  }
+  /** 分页查询，支持处理时限状态、待我处理页签口径与扩展列筛选（含表单题目筛选）。 */
+  public Map<String, Object> list(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      String dueStatus,
+      String view,
+      Map<String, String> filters,
+      int page,
+      int size) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
     Query query =
-        query(
-            userId,
-            scope,
-            status,
-            keyword,
-            decision,
-            progress,
+        applyFieldFilters(
+            query(
+                userId,
+                scope,
+                status,
+                keyword,
+                decision,
+                progress,
+                formKey,
+                handlerId,
+                submitStart,
+                submitEnd,
+                dueStatus,
+                view,
+                filters),
             formKey,
-            handlerId,
-            submitStart,
-            submitEnd,
-            dueStatus,
-            view);
+            filters == null ? null : filters.get("fieldFilters"));
     long total = store.count("SELECT COUNT(*)" + FROM + query.where, query.args.toArray());
     int limit = Math.min(100, Math.max(1, size));
     int current = Math.max(1, page);
@@ -270,22 +308,58 @@ public class DemandWorkflow {
       String dueStatus,
       String view,
       int maxRows) {
+    return exportRows(
+        userId,
+        scope,
+        status,
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        dueStatus,
+        view,
+        Collections.emptyMap(),
+        maxRows);
+  }
+  /** 导出复用同一权限与筛选条件，支持扩展列筛选（含表单题目筛选）。 */
+  public Map<String, Object> exportRows(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      String dueStatus,
+      String view,
+      Map<String, String> filters,
+      int maxRows) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
     Query query =
-        query(
-            userId,
-            scope,
-            status,
-            keyword,
-            decision,
-            progress,
+        applyFieldFilters(
+            query(
+                userId,
+                scope,
+                status,
+                keyword,
+                decision,
+                progress,
+                formKey,
+                handlerId,
+                submitStart,
+                submitEnd,
+                dueStatus,
+                view,
+                filters),
             formKey,
-            handlerId,
-            submitStart,
-            submitEnd,
-            dueStatus,
-            view);
+            filters == null ? null : filters.get("fieldFilters"));
     List<Object> rowArgs = new ArrayList<>();
     rowArgs.add(userId);
     rowArgs.addAll(query.args);
@@ -430,6 +504,36 @@ public class DemandWorkflow {
       String submitEnd,
       String dueStatus,
       String view) {
+    return query(
+        userId,
+        scope,
+        status,
+        keyword,
+        decision,
+        progress,
+        formKey,
+        handlerId,
+        submitStart,
+        submitEnd,
+        dueStatus,
+        view,
+        Collections.emptyMap());
+  }
+  /** 列表与导出共用的查询条件，追加列筛选（提交人/经办人/部门/编号/回复/创建时间等）。 */
+  private Query query(
+      Long userId,
+      String scope,
+      String status,
+      String keyword,
+      String decision,
+      String progress,
+      String formKey,
+      String handlerId,
+      String submitStart,
+      String submitEnd,
+      String dueStatus,
+      String view,
+      Map<String, String> filters) {
     List<Object> args = new ArrayList<>();
     StringBuilder where = new StringBuilder(" WHERE f.is_deleted=FALSE AND d.deleted_at IS NULL ");
     if ("managed".equals(scope)) access.requireManagedLedger(userId);
@@ -481,7 +585,181 @@ public class DemandWorkflow {
     // 否则忽略筛选，避免填报者或只读查看者通过行数探测时限状态。
     if (formKey != null && !formKey.isEmpty() && access.table(formKey, userId))
       appendDueStatus(where, dueStatus);
+    appendExtraFilters(where, args, filters);
     return new Query(where.toString(), args);
+  }
+  /** 列筛选：提交人、经办人、部门、需求编号、回复状态/时间、提报时间范围；空值忽略。 */
+  private void appendExtraFilters(
+      StringBuilder where, List<Object> args, Map<String, String> filters) {
+    if (filters == null || filters.isEmpty()) return;
+    String submitter = filterText(filters.get("submitter"));
+    if (!submitter.isEmpty()) {
+      where.append(" AND d.submitter_name LIKE ?");
+      args.add(likeContains(submitter));
+    }
+    String handler = filterText(filters.get("handler"));
+    if (!handler.isEmpty()) {
+      where.append(
+          " AND EXISTS(SELECT 1 FROM ac_user hu WHERE hu.id=d.handler_id AND hu.name LIKE ?)");
+      args.add(likeContains(handler));
+    }
+    String department = filterText(filters.get("department"));
+    if (!department.isEmpty()) {
+      where.append(" AND d.department LIKE ?");
+      args.add(likeContains(department));
+    }
+    String requestNo = filterText(filters.get("requestNo"));
+    if (!requestNo.isEmpty()) {
+      where.append(" AND d.request_no LIKE ?");
+      args.add(likeContains(requestNo));
+    }
+    String replyStatus = filterText(filters.get("replyStatus")).toUpperCase(Locale.ROOT);
+    if ("REPLIED".equals(replyStatus)) {
+      where.append(
+          " AND EXISTS(SELECT 1 FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY')");
+    } else if ("UNREPLIED".equals(replyStatus)) {
+      where.append(
+          " AND NOT EXISTS(SELECT 1 FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY')");
+    }
+    String replyStart = filterText(filters.get("replyStart"));
+    if (!replyStart.isEmpty()) {
+      where.append(
+          " AND (SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') >= ?");
+      args.add(replyStart + " 00:00:00");
+    }
+    String replyEnd = filterText(filters.get("replyEnd"));
+    if (!replyEnd.isEmpty()) {
+      where.append(
+          " AND (SELECT MAX(m.create_time) FROM rm_demand_message m WHERE m.demand_id=d.id AND m.kind='REPLY') <= ?");
+      args.add(replyEnd + " 23:59:59");
+    }
+    String createStart = filterText(filters.get("createStart"));
+    if (!createStart.isEmpty()) {
+      where.append(" AND d.create_time>=?");
+      args.add(createStart + " 00:00:00");
+    }
+    String createEnd = filterText(filters.get("createEnd"));
+    if (!createEnd.isEmpty()) {
+      where.append(" AND d.create_time<=?");
+      args.add(createEnd + " 23:59:59");
+    }
+  }
+  private static String filterText(String value) {
+    return value == null ? "" : value.trim();
+  }
+  /** LIKE 包含匹配，转义用户输入中的通配符。 */
+  private static String likeContains(String value) {
+    String escaped =
+        value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    return "%" + escaped + "%";
+  }
+  /**
+   * 表单题目列筛选：只接受当前收集单的非部门题目，最多 10 项； 在当前权限与既有筛选命中的候选行上按显示值判定，命中 id 追加 IN 条件。
+   */
+  private Query applyFieldFilters(Query base, String formKey, String fieldFilters) {
+    String key = formKey == null ? "" : formKey.trim();
+    String raw = fieldFilters == null ? "" : fieldFilters.trim();
+    if (key.isEmpty() || raw.isEmpty()) return base;
+    Map<String, Object> parsed;
+    try {
+      parsed = store.json(raw);
+    } catch (Exception error) {
+      return base;
+    }
+    if (parsed == null || parsed.isEmpty()) return base;
+    Map<String, String> selected = new LinkedHashMap<>();
+    for (Map.Entry<String, Object> entry : parsed.entrySet()) {
+      String fieldKey = filterText(entry.getKey());
+      String value = entry.getValue() == null ? "" : String.valueOf(entry.getValue()).trim();
+      if (!fieldKey.isEmpty() && !value.isEmpty()) selected.put(fieldKey, value);
+    }
+    if (selected.isEmpty()) return base;
+    if (selected.size() > 10) throw new BaseException("筛选条件过多");
+    List<FormFieldVO> fieldList = new ArrayList<>(fields.listFormFields(key));
+    fieldList.removeIf(formFields::isDepartmentField);
+    Map<String, FormFieldVO> byKey = new LinkedHashMap<>();
+    for (FormFieldVO field : fieldList) byKey.put(String.valueOf(field.getValue()), field);
+    Map<FormFieldVO, String> active = new LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : selected.entrySet()) {
+      FormFieldVO field = byKey.get(entry.getKey());
+      if (field == null) continue;
+      String value = entry.getValue();
+      if (value.length() > 100) value = value.substring(0, 100);
+      active.put(field, value);
+    }
+    if (active.isEmpty()) return base;
+    List<Map<String, Object>> candidates =
+        store.rows(
+            "SELECT d.id,x.original_data"
+                + FROM
+                + " LEFT JOIN fm_user_form_data x ON x.id=CAST(d.data_id AS DECIMAL(20,0))"
+                + base.where,
+            base.args.toArray());
+    List<Object> matched = new ArrayList<>();
+    for (Map<String, Object> row : candidates) {
+      Map<String, Object> original;
+      try {
+        original = store.json(row.get("originalData"));
+      } catch (Exception error) {
+        original = new LinkedHashMap<>();
+      }
+      if (matchesFieldFilters(active, original)) matched.add(String.valueOf(row.get("id")));
+    }
+    List<Object> args = new ArrayList<>(base.args);
+    StringBuilder where = new StringBuilder(base.where);
+    if (matched.isEmpty()) {
+      where.append(" AND 1=0");
+    } else {
+      where.append(" AND d.id IN (");
+      for (int i = 0; i < matched.size(); i++) {
+        if (i > 0) where.append(',');
+        where.append('?');
+        args.add(matched.get(i));
+      }
+      where.append(')');
+    }
+    return new Query(where.toString(), args);
+  }
+  private boolean matchesFieldFilters(
+      Map<FormFieldVO, String> active, Map<String, Object> original) {
+    for (Map.Entry<FormFieldVO, String> entry : active.entrySet()) {
+      FormFieldVO field = entry.getKey();
+      String expected = entry.getValue();
+      String display = formFields.displayValue(field, original);
+      if (display == null || display.trim().isEmpty()) return false;
+      display = display.trim();
+      if (isChoiceField(field)) {
+        if (!matchesChoice(display, expected, field)) return false;
+      } else if (!display.toLowerCase(Locale.ROOT).contains(expected.toLowerCase(Locale.ROOT))) {
+        return false;
+      }
+    }
+    return true;
+  }
+  private boolean isChoiceField(FormFieldVO field) {
+    String type =
+        field == null || field.getType() == null
+            ? ""
+            : field.getType().trim().toUpperCase(Locale.ROOT);
+    return Arrays.asList("SELECT", "RADIO", "CHECKBOX", "IMAGE_SELECT").contains(type);
+  }
+  /** 选择题按选项匹配：支持选项标签或值，多选答案按“、”分项比较。 */
+  private boolean matchesChoice(String display, String expected, FormFieldVO field) {
+    Set<String> targets = new LinkedHashSet<>();
+    targets.add(expected);
+    for (Map<String, String> option : DemandColumnConfig.optionsOf(field)) {
+      String value = option.get("value");
+      String label = option.get("label");
+      if (expected.equals(value) || expected.equals(label)) {
+        if (value != null && !value.isEmpty()) targets.add(value);
+        if (label != null && !label.isEmpty()) targets.add(label);
+      }
+    }
+    if (targets.contains(display)) return true;
+    for (String part : display.split("、")) {
+      if (targets.contains(part.trim())) return true;
+    }
+    return false;
   }
   /** 处理时限筛选：只统计仍处于处理中的已分派需求，口径与列表标签一致。 */
   private void appendDueStatus(StringBuilder where, String dueStatus) {
@@ -1101,6 +1379,30 @@ public class DemandWorkflow {
       String deletedEnd,
       int page,
       int size) {
+    return deletedDemandPage(
+        userId,
+        formKey,
+        keyword,
+        decision,
+        progress,
+        deletedStart,
+        deletedEnd,
+        Collections.emptyMap(),
+        page,
+        size);
+  }
+  /** 需求回收站明细：支持提交人、经办人、提报时间、回复等扩展列筛选。 */
+  public Map<String, Object> deletedDemandPage(
+      Long userId,
+      String formKey,
+      String keyword,
+      String decision,
+      String progress,
+      String deletedStart,
+      String deletedEnd,
+      Map<String, String> filters,
+      int page,
+      int size) {
     access.requireEnabled();
     if (userId == null) throw new BaseException("请先登录", 401);
     String key = formKey == null ? "" : formKey.trim();
@@ -1143,6 +1445,7 @@ public class DemandWorkflow {
       where.append(" AND d.deleted_at<=?");
       args.add(deletedEnd + " 23:59:59");
     }
+    appendExtraFilters(where, args, filters);
     String from =
         " FROM rm_demand d JOIN fm_user_form f ON f.form_key=d.form_key"
             + " LEFT JOIN rm_demand_form c ON c.form_key=d.form_key"
@@ -1646,7 +1949,7 @@ public class DemandWorkflow {
     DemandGrants grants = access.effectiveGrants(userId);
     StringBuilder sql =
         new StringBuilder(
-            "SELECT p.id,p.demand_id,p.mode,p.summary,p.version,p.archived_at,p.title AS brief_title,d.title,d.request_no,d.submitter_name,d.decision,d.progress,d.create_time,d.update_time,d.form_key,u.name AS form_name,h.name AS handler_name,CASE WHEN p.version>COALESCE(r.seen_version,0) THEN TRUE ELSE FALSE END AS unread FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN rm_demand_form f ON f.form_key=d.form_key JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_read r ON r.object_type='PUBLICATION' AND r.object_id=p.id AND r.user_id=? WHERE p.published=TRUE AND p.deleted_at IS NULL AND d.deleted_at IS NULL");
+            "SELECT p.id,p.demand_id,p.mode,p.summary,p.version,p.archived_at,p.title AS brief_title,d.title,d.request_no,d.submitter_name,d.decision,d.progress,d.approval_status,d.create_time,d.update_time,d.form_key,u.name AS form_name,h.name AS handler_name,CASE WHEN p.version>COALESCE(r.seen_version,0) THEN TRUE ELSE FALSE END AS unread FROM rm_demand_publication p JOIN rm_demand d ON d.id=p.demand_id JOIN rm_demand_form f ON f.form_key=d.form_key JOIN fm_user_form u ON u.form_key=d.form_key AND u.is_deleted=FALSE LEFT JOIN ac_user h ON h.id=d.handler_id LEFT JOIN rm_demand_read r ON r.object_type='PUBLICATION' AND r.object_id=p.id AND r.user_id=? WHERE p.published=TRUE AND p.deleted_at IS NULL AND d.deleted_at IS NULL");
     List<Object> args = new ArrayList<>();
     args.add(userId);
     if (!includeArchived) {

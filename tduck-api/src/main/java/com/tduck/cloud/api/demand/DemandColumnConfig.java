@@ -68,9 +68,59 @@ public class DemandColumnConfig {
       item.put("defaultLabel", defaultLabel);
       item.put("type", isSystem(key) ? "SYSTEM" : "FIELD");
       item.put("sort", result.size());
+      if (!isSystem(key)) {
+        FormFieldVO field = findField(fields, key);
+        item.put("fieldType", field == null || field.getType() == null ? "" : field.getType());
+        item.put("options", optionsOf(field));
+      }
       result.add(item);
     }
     return result;
+  }
+
+  /** 表单题目可选选项（label/value），供表头筛选与配置元数据使用；无选项时返回空列表。 */
+  public static List<Map<String, String>> optionsOf(FormFieldVO field) {
+    List<Map<String, String>> options = new ArrayList<>();
+    if (field == null) return options;
+    Object raw = field.getScheme();
+    Map<?, ?> scheme = null;
+    if (raw instanceof Map) {
+      scheme = (Map<?, ?>) raw;
+    } else if (raw instanceof String && !String.valueOf(raw).trim().isEmpty()) {
+      try {
+        scheme = JSONUtil.parseObj(String.valueOf(raw));
+      } catch (Exception ignored) {
+        // 非 JSON 配置按无选项处理。
+      }
+    }
+    if (scheme == null) return options;
+    Object config = scheme.get("config");
+    Object list = config instanceof Map ? ((Map<?, ?>) config).get("options") : scheme.get("options");
+    if (!(list instanceof Collection)) return options;
+    Set<String> seen = new LinkedHashSet<>();
+    for (Object item : (Collection<?>) list) {
+      if (!(item instanceof Map)) continue;
+      Map<?, ?> map = (Map<?, ?>) item;
+      Object value = map.get("value");
+      if (value == null) continue;
+      String v = String.valueOf(value).trim();
+      if (v.isEmpty() || !seen.add(v)) continue;
+      Object label = map.get("label");
+      String l = label == null ? "" : String.valueOf(label).trim();
+      Map<String, String> option = new LinkedHashMap<>();
+      option.put("label", l.isEmpty() ? v : l);
+      option.put("value", v);
+      options.add(option);
+    }
+    return options;
+  }
+
+  private static FormFieldVO findField(List<FormFieldVO> fields, String key) {
+    if (fields == null) return null;
+    for (FormFieldVO field : fields) {
+      if (field != null && key.equals(String.valueOf(field.getValue()))) return field;
+    }
+    return null;
   }
 
   /** 当前配置中可见的表单字段列 key，按配置顺序。 */

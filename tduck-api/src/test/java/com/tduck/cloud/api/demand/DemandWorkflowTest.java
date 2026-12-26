@@ -6505,6 +6505,362 @@ class DemandWorkflowTest {
     assertEquals("", formFields.overview(fields, noise));
   }
 
+  @Test
+  void listSupportsColumnFiltersAndExportsConsistently() throws Exception {
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1')");
+    String d1 = create(300, 10L, false);
+    assignTo(d1, 30);
+    outcome(d1, "ACCEPTED", "IN_PROGRESS", "采纳说明", "");
+    workflow.reply(d1, "REPLY", "正式回复", 30L);
+    String d2 = create(301, 20L, false);
+    assignTo(d2, 40);
+    outcomeBy(d2, 40L, "REJECTED", "NONE", "不采纳", "");
+    String requestNo =
+        String.valueOf(store.one("SELECT request_no FROM rm_demand WHERE id=?", d1).get("requestNo"));
+    String empty = "";
+    String today = LocalDate.now().toString();
+
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("submitter", "人员10")).get("total")));
+    assertEquals(0L, number(listFiltered(50L, "table", "", sf("submitter", "人员30")).get("total")));
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("handler", "人员40")).get("total")));
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("handler", "人员30")).get("total")));
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("requestNo", requestNo)).get("total")));
+    assertEquals(0L, number(listFiltered(50L, "table", "", sf("requestNo", "NOPE-NO")).get("total")));
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("department", "技术部")).get("total")));
+    assertEquals(0L, number(listFiltered(50L, "table", "", sf("department", "市场部")).get("total")));
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("replyStatus", "REPLIED")).get("total")));
+    assertEquals(1L, number(listFiltered(50L, "table", "", sf("replyStatus", "UNREPLIED")).get("total")));
+    assertEquals(
+        1L,
+        number(listFiltered(50L, "table", "", sf("replyStart", today, "replyEnd", today)).get("total")));
+    assertEquals(
+        0L,
+        number(listFiltered(50L, "table", "", sf("replyStart", "2000-01-01", "replyEnd", "2000-01-02")).get("total")));
+    assertEquals(
+        1L,
+        number(
+            listFiltered(50L, "table", "", sf("submitter", "人员10", "replyStatus", "REPLIED"))
+                .get("total")));
+    assertEquals(
+        0L,
+        number(
+            listFiltered(50L, "table", "", sf("submitter", "人员20", "replyStatus", "REPLIED"))
+                .get("total")));
+    // 通配符按字面匹配，不放大匹配范围。
+    assertEquals(0L, number(listFiltered(50L, "table", "", sf("submitter", "%")).get("total")));
+    // 导出复用同一筛选口径。
+    Map<String, String> submitterFilter = sf("submitter", "人员10");
+    assertEquals(
+        1,
+        rowCount(
+            export.requests(
+                50L, "table", "all", empty, empty, empty, "A", empty, empty, empty, empty, empty,
+                submitterFilter)));
+    assertEquals(
+        0,
+        rowCount(
+            export.requests(
+                50L, "table", "all", empty, empty, empty, "A", empty, empty, empty, empty, empty,
+                sf("submitter", "人员20", "replyStatus", "REPLIED"))));
+    // 权限隔离：普通用户与经办人不能通过筛选看到权限之外的需求。
+    assertEquals(0L, number(listFiltered(20L, "mine", "", sf("submitter", "人员10")).get("total")));
+    assertEquals(1L, number(listFiltered(20L, "mine", "", sf("submitter", "人员20")).get("total")));
+    assertEquals(1L, number(listFiltered(30L, "pending", "", sf("submitter", "人员10")).get("total")));
+    assertEquals(0L, number(listFiltered(30L, "pending", "", sf("submitter", "人员20")).get("total")));
+  }
+
+  @Test
+  void fieldFiltersMatchChoiceAndTextWithinScope() throws Exception {
+    String d1 = create(310, 10L, false);
+    assignTo(d1, 30);
+    String d2 = create(311, 20L, false);
+    assignTo(d2, 40);
+    jdbc.update(
+        "UPDATE fm_user_form_data SET original_data=? WHERE id=?",
+        "{\"title\":\"设备改造\",\"f2\":\"设备老化需要更换\",\"f3\":\"1\"}",
+        310);
+    jdbc.update(
+        "UPDATE fm_user_form_data SET original_data=? WHERE id=?",
+        "{\"title\":\"安全培训\",\"f2\":\"安全培训计划\",\"f3\":\"2\"}",
+        311);
+    FormFieldVO title = new FormFieldVO("f1", "需求标题", "INPUT");
+    FormFieldVO content = new FormFieldVO("f2", "需求内容", "TEXTAREA");
+    FormFieldVO category = new FormFieldVO("f3", "类别", "RADIO");
+    category.setScheme(
+        body(
+            "config",
+            body(
+                "options",
+                Arrays.asList(body("label", "设备", "value", "1"), body("label", "安全", "value", "2")))));
+    FormFieldVO dept = new FormFieldVO("demandDept", "部门", "SELECT");
+    when(fields.listFormFields("A"))
+        .thenReturn(new ArrayList<>(Arrays.asList(title, content, category, dept)));
+
+    Map<String, Object> byLabel =
+        listFiltered(50L, "table", "A", sf("fieldFilters", "{\"f3\":\"设备\"}"));
+    assertEquals(1L, number(byLabel.get("total")));
+    assertEquals(
+        d1, String.valueOf(((List<Map<String, Object>>) byLabel.get("rows")).get(0).get("id")));
+    assertEquals(
+        1L,
+        number(listFiltered(50L, "table", "A", sf("fieldFilters", "{\"f3\":\"1\"}")).get("total")));
+    assertEquals(
+        1L,
+        number(listFiltered(50L, "table", "A", sf("fieldFilters", "{\"f2\":\"老化\"}")).get("total")));
+    assertEquals(
+        0L,
+        number(listFiltered(50L, "table", "A", sf("fieldFilters", "{\"f2\":\"不存在\"}")).get("total")));
+    assertEquals(
+        0L,
+        number(
+            listFiltered(50L, "table", "A", sf("fieldFilters", "{\"f3\":\"设备\",\"f2\":\"安全\"}"))
+                .get("total")));
+    assertEquals(
+        1L,
+        number(
+            listFiltered(50L, "table", "A", sf("fieldFilters", "{\"f3\":\"设备\",\"f2\":\"老化\"}"))
+                .get("total")));
+    // 非法 key 与部门题 key 被忽略；无收集单或非法 JSON 不生效。
+    assertEquals(
+        2L,
+        number(listFiltered(50L, "table", "A", sf("fieldFilters", "{\"hacker\":\"x\"}")).get("total")));
+    assertEquals(
+        2L,
+        number(listFiltered(50L, "table", "A", sf("fieldFilters", "{\"demandDept\":\"x\"}")).get("total")));
+    assertEquals(
+        2L,
+        number(listFiltered(50L, "table", "", sf("fieldFilters", "{\"f3\":\"设备\"}")).get("total")));
+    assertEquals(
+        2L,
+        number(listFiltered(50L, "table", "A", sf("fieldFilters", "not-json")).get("total")));
+    StringBuilder many = new StringBuilder("{");
+    for (int i = 0; i < 11; i++) {
+      if (i > 0) many.append(',');
+      many.append("\"k").append(i).append("\":\"v\"");
+    }
+    many.append('}');
+    assertThrows(
+        BaseException.class,
+        () -> listFiltered(50L, "table", "A", sf("fieldFilters", many.toString())));
+    // 导出与列表一致。
+    assertEquals(
+        1,
+        rowCount(
+            export.requests(
+                50L,
+                "table",
+                "all",
+                "",
+                "",
+                "",
+                "A",
+                "",
+                "",
+                "",
+                "",
+                "",
+                sf("fieldFilters", "{\"f3\":\"设备\"}"))));
+    // 权限隔离：只能在自己的可见范围内筛选答案。
+    assertEquals(
+        0L,
+        number(listFiltered(20L, "mine", "A", sf("fieldFilters", "{\"f3\":\"设备\"}")).get("total")));
+    assertEquals(
+        1L,
+        number(listFiltered(20L, "mine", "A", sf("fieldFilters", "{\"f3\":\"安全\"}")).get("total")));
+    assertEquals(
+        0L,
+        number(listFiltered(40L, "pending", "A", sf("fieldFilters", "{\"f3\":\"设备\"}")).get("total")));
+  }
+
+  @Test
+  void deletedPageSupportsColumnFilters() {
+    jdbc.update("INSERT INTO rm_demand_user_dept(user_id,dept_key) VALUES(10,'D1')");
+    String d1 = create(320, 10L, false);
+    assignTo(d1, 30);
+    workflow.reply(d1, "REPLY", "正式回复", 30L);
+    String d2 = create(321, 20L, false);
+    assignTo(d2, 40);
+    workflow.deleteDemand(d1, revision(d1), 50L);
+    workflow.deleteDemand(d2, revision(d2), 50L);
+    jdbc.update(
+        "UPDATE rm_demand SET create_time=? WHERE id=?",
+        Timestamp.valueOf("2026-11-01 09:00:00"),
+        d1);
+    String empty = "";
+    assertEquals(
+        1L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("submitter", "人员10"), 1, 20)
+                .get("total")));
+    assertEquals(
+        1L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("handler", "人员40"), 1, 20)
+                .get("total")));
+    assertEquals(
+        1L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("department", "技术部"), 1, 20)
+                .get("total")));
+    assertEquals(
+        1L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("replyStatus", "REPLIED"), 1, 20)
+                .get("total")));
+    assertEquals(
+        1L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("createStart", "2026-10-31", "createEnd", "2026-11-02"),
+                1,
+                20)
+                .get("total")));
+    assertEquals(
+        0L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("createStart", "2026-12-31"), 1, 20)
+                .get("total")));
+    Map<String, Object> bySubmitter =
+        workflow.deletedDemandPage(
+            50L, "A", "", "", "", "", "", sf("submitter", "人员10"), 1, 20);
+    assertEquals(
+        d1,
+        String.valueOf(((List<Map<String, Object>>) bySubmitter.get("rows")).get(0).get("id")));
+    assertEquals(
+        0L,
+        number(
+            workflow.deletedDemandPage(
+                50L, "A", "", "", "", "", "", sf("submitter", "不存在"), 1, 20)
+                .get("total")));
+  }
+
+  @Test
+  void publicationsExportSupportsColumnFilters() throws Exception {
+    String d1 = create(330, 10L, false);
+    assignTo(d1, 30);
+    outcome(d1, "ACCEPTED", "IN_PROGRESS", "采纳说明", "");
+    workflow.reply(d1, "REPLY", "正式回复", 1L);
+    workflow.publish(d1, body("published", true, "version", 0), 1L);
+    String d2 = create(331, 20L, false);
+    assignTo(d2, 40);
+    outcomeBy(d2, 40L, "DEFERRED", "NONE", "暂缓说明", "");
+    workflow.reply(d2, "REPLY", "正式回复", 40L);
+    workflow.publish(d2, body("published", true, "version", 0), 1L);
+    assertEquals(2, workflow.publications(20L, false).size());
+    assertEquals(
+        1,
+        rowCount(export.publications(20L, "", "", "", "", "人员10", "", "", "", "", "")));
+    assertEquals(
+        1,
+        rowCount(export.publications(20L, "", "", "", "", "", "人员40", "", "", "", "")));
+    assertEquals(
+        1,
+        rowCount(export.publications(20L, "", "", "", "", "", "", "ACCEPTED", "", "", "")));
+    assertEquals(
+        1,
+        rowCount(export.publications(20L, "", "", "", "", "", "", "DEFERRED", "", "", "")));
+    assertEquals(
+        0,
+        rowCount(export.publications(20L, "", "", "", "", "", "", "REJECTED", "", "", "")));
+    assertEquals(
+        1,
+        rowCount(export.publications(20L, "", "", "", "", "", "", "", "IN_PROGRESS", "", "")));
+    assertEquals(
+        2,
+        rowCount(
+            export.publications(20L, "", "", "", "", "", "", "", "", "2000-01-01", "2099-12-31")));
+    assertEquals(
+        0,
+        rowCount(export.publications(20L, "", "", "", "", "", "", "", "", "2099-01-01", "")));
+    assertEquals(
+        0,
+        rowCount(export.publications(20L, "", "", "", "", "人员10", "人员40", "", "", "", "")));
+  }
+
+  @Test
+  void columnConfigResolveExposesFieldTypeAndOptions() {
+    FormFieldVO category = new FormFieldVO("f3", "类别", "RADIO");
+    category.setScheme(
+        body(
+            "config",
+            body(
+                "options",
+                Arrays.asList(body("label", "设备", "value", "1"), body("label", "安全", "value", "2")))));
+    FormFieldVO content = new FormFieldVO("f2", "需求内容", "TEXTAREA");
+    when(fields.listFormFields("A"))
+        .thenReturn(new ArrayList<>(Arrays.asList(category, content)));
+    forms.saveColumnConfig("A", body("columns", Arrays.asList("title", "f3", "f2")), 50L);
+    Map<String, Object> info = forms.columnConfigInfo("A", 50L);
+    List<Map<String, Object>> columns =
+        (List<Map<String, Object>>) info.get("columnConfig");
+    Map<String, Map<String, Object>> byKey = columnsByKey(columns);
+    assertFalse(byKey.get("title").containsKey("fieldType"));
+    assertFalse(byKey.get("title").containsKey("options"));
+    assertEquals("RADIO", byKey.get("f3").get("fieldType"));
+    List<Map<String, String>> options = (List<Map<String, String>>) byKey.get("f3").get("options");
+    assertEquals(2, options.size());
+    assertEquals("设备", options.get(0).get("label"));
+    assertEquals("1", options.get(0).get("value"));
+    assertEquals("TEXTAREA", byKey.get("f2").get("fieldType"));
+    assertTrue(((List<?>) byKey.get("f2").get("options")).isEmpty());
+    Map<String, Map<String, Object>> fieldOptions = new LinkedHashMap<>();
+    for (Map<String, Object> item : (List<Map<String, Object>>) info.get("fieldOptions"))
+      fieldOptions.put(String.valueOf(item.get("value")), item);
+    assertEquals(2, ((List<?>) fieldOptions.get("f3").get("options")).size());
+    assertTrue(((List<?>) fieldOptions.get("f2").get("options")).isEmpty());
+  }
+
+  private void outcomeBy(
+      String id, long userId, String decision, String progress, String reason, String completion) {
+    Map<String, Object> d = store.one("SELECT revision FROM rm_demand WHERE id=?", id);
+    workflow.outcome(
+        id,
+        body(
+            "revision",
+            d.get("revision"),
+            "decision",
+            decision,
+            "progress",
+            progress,
+            "reason",
+            reason,
+            "completion",
+            completion),
+        userId);
+  }
+
+  private Map<String, String> sf(Object... pairs) {
+    Map<String, String> m = new LinkedHashMap<>();
+    for (int i = 0; i < pairs.length; i += 2)
+      m.put(pairs[i].toString(), pairs[i + 1] == null ? "" : pairs[i + 1].toString());
+    return m;
+  }
+
+  private Map<String, Object> listFiltered(
+      Long userId, String scope, String formKey, Map<String, String> filters) {
+    return workflow.list(
+        userId,
+        scope,
+        "all",
+        "",
+        "",
+        "",
+        formKey,
+        "",
+        "",
+        "",
+        "",
+        "",
+        filters,
+        1,
+        20);
+  }
+
   private Map<String, Object> listDue(Long userId, String scope, String dueStatus) {
     String empty = "";
     return workflow.list(

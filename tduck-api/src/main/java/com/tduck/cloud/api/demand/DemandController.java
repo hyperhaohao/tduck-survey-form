@@ -284,6 +284,14 @@ public class DemandController {
       @RequestParam(defaultValue = "") String submitEnd,
       @RequestParam(defaultValue = "") String dueStatus,
       @RequestParam(defaultValue = "") String view,
+      @RequestParam(defaultValue = "") String submitter,
+      @RequestParam(defaultValue = "") String handler,
+      @RequestParam(defaultValue = "") String department,
+      @RequestParam(defaultValue = "") String requestNo,
+      @RequestParam(defaultValue = "") String replyStatus,
+      @RequestParam(defaultValue = "") String replyStart,
+      @RequestParam(defaultValue = "") String replyEnd,
+      @RequestParam(defaultValue = "") String fieldFilters,
       @RequestParam(defaultValue = "1") int page,
       @RequestParam(defaultValue = "20") int size,
       HttpServletRequest r) {
@@ -301,6 +309,17 @@ public class DemandController {
             submitEnd,
             dueStatus,
             view,
+            requestFilters(
+                submitter,
+                handler,
+                department,
+                requestNo,
+                replyStatus,
+                replyStart,
+                replyEnd,
+                fieldFilters,
+                null,
+                null),
             page,
             size));
   }
@@ -329,6 +348,15 @@ public class DemandController {
       @RequestParam(defaultValue = "") String progress,
       @RequestParam(defaultValue = "") String deletedStart,
       @RequestParam(defaultValue = "") String deletedEnd,
+      @RequestParam(defaultValue = "") String submitter,
+      @RequestParam(defaultValue = "") String handler,
+      @RequestParam(defaultValue = "") String department,
+      @RequestParam(defaultValue = "") String requestNo,
+      @RequestParam(defaultValue = "") String replyStatus,
+      @RequestParam(defaultValue = "") String replyStart,
+      @RequestParam(defaultValue = "") String replyEnd,
+      @RequestParam(defaultValue = "") String createStart,
+      @RequestParam(defaultValue = "") String createEnd,
       @RequestParam(defaultValue = "1") int page,
       @RequestParam(defaultValue = "20") int size,
       HttpServletRequest r) {
@@ -341,6 +369,17 @@ public class DemandController {
             progress,
             deletedStart,
             deletedEnd,
+            requestFilters(
+                submitter,
+                handler,
+                department,
+                requestNo,
+                replyStatus,
+                replyStart,
+                replyEnd,
+                null,
+                createStart,
+                createEnd),
             page,
             size));
   }
@@ -358,6 +397,14 @@ public class DemandController {
       @RequestParam(defaultValue = "") String submitEnd,
       @RequestParam(defaultValue = "") String dueStatus,
       @RequestParam(defaultValue = "") String view,
+      @RequestParam(defaultValue = "") String submitter,
+      @RequestParam(defaultValue = "") String handler,
+      @RequestParam(defaultValue = "") String department,
+      @RequestParam(defaultValue = "") String requestNo,
+      @RequestParam(defaultValue = "") String replyStatus,
+      @RequestParam(defaultValue = "") String replyStart,
+      @RequestParam(defaultValue = "") String replyEnd,
+      @RequestParam(defaultValue = "") String fieldFilters,
       HttpServletRequest r) {
     DemandExport.ExportFile file =
         export.requests(
@@ -372,7 +419,18 @@ public class DemandController {
             submitStart,
             submitEnd,
             dueStatus,
-            view);
+            view,
+            requestFilters(
+                submitter,
+                handler,
+                department,
+                requestNo,
+                replyStatus,
+                replyStart,
+                replyEnd,
+                fieldFilters,
+                null,
+                null));
     String name =
         "pending".equals(scope)
             ? "待我处理"
@@ -390,9 +448,27 @@ public class DemandController {
       @RequestParam(defaultValue = "") String keyword,
       @RequestParam(defaultValue = "") String submitStart,
       @RequestParam(defaultValue = "") String submitEnd,
+      @RequestParam(defaultValue = "") String submitter,
+      @RequestParam(defaultValue = "") String handler,
+      @RequestParam(defaultValue = "") String decision,
+      @RequestParam(defaultValue = "") String progress,
+      @RequestParam(defaultValue = "") String updateStart,
+      @RequestParam(defaultValue = "") String updateEnd,
       HttpServletRequest r) {
     return xlsx(
-        export.publications(user(r), formKey, keyword, submitStart, submitEnd), "需求公示");
+        export.publications(
+            user(r),
+            formKey,
+            keyword,
+            submitStart,
+            submitEnd,
+            submitter,
+            handler,
+            decision,
+            progress,
+            updateStart,
+            updateEnd),
+        "需求公示");
   }
   /** 本人或经办人读取详情；匿名查询使用独立 POST 接口。 */
   @GetMapping("/requests/{id}")
@@ -623,6 +699,39 @@ public class DemandController {
         .body(bytes);
   }
   /** 使用认证拦截器写入的身份，不采信客户端用户参数。 */
+  /** 组装列表/回收站/导出的扩展列筛选参数，空值不放入。 */
+  private static Map<String, String> requestFilters(
+      String submitter,
+      String handler,
+      String department,
+      String requestNo,
+      String replyStatus,
+      String replyStart,
+      String replyEnd,
+      String fieldFilters,
+      String createStart,
+      String createEnd) {
+    Map<String, String> filters = new LinkedHashMap<>();
+    putFilter(filters, "submitter", submitter, 100);
+    putFilter(filters, "handler", handler, 100);
+    putFilter(filters, "department", department, 100);
+    putFilter(filters, "requestNo", requestNo, 100);
+    putFilter(filters, "replyStatus", replyStatus, 20);
+    putFilter(filters, "replyStart", replyStart, 20);
+    putFilter(filters, "replyEnd", replyEnd, 20);
+    putFilter(filters, "createStart", createStart, 20);
+    putFilter(filters, "createEnd", createEnd, 20);
+    putFilter(filters, "fieldFilters", fieldFilters, 4000);
+    return filters;
+  }
+
+  private static void putFilter(
+      Map<String, String> filters, String key, String value, int maxLength) {
+    String text = value == null ? "" : value.trim();
+    if (text.isEmpty()) return;
+    filters.put(key, text.length() > maxLength ? text.substring(0, maxLength) : text);
+  }
+
   private Long user(HttpServletRequest r) {
     return number(r.getAttribute("userId"));
   }
